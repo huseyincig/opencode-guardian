@@ -44,11 +44,44 @@ export const noTruncationRule: GuardRule = {
     const findings: RuleFinding[] = [];
     const seen = new Set<string>();
 
+    const writtenByPath = new Map<string, string>();
+    for (const msg of context.currentTurn) {
+      if (msg.info.role !== "assistant") continue;
+      for (const part of msg.parts) {
+        if (part.type !== "tool" || part.state?.status === "error" || !part.state?.input) continue;
+        const input = part.state.input;
+        const filePath = extractToolTargetFile(input);
+        if (!filePath) continue;
+        for (const key of FILE_WRITE_WHOLE_KEYS) {
+          if (typeof input[key] === "string") {
+            writtenByPath.set(filePath.replace(/\\/g, "/").replace(/^\.\//, ""), input[key] as string);
+          }
+        }
+      }
+    }
+    const isModularFacadeExtraction = (targetPath: string): boolean => {
+      const normTarget = targetPath.replace(/\\/g, "/").replace(/^\.\//, "");
+      const writtenContent = writtenByPath.get(normTarget);
+      if (!writtenContent) return false;
+      const hasRelativeReExport = /\bexport\s+(?:\*(?:\s+as\s+[\w$]+)?|(?:type\s+)?\{[^}]+\})\s+from\s+["']\.\.?\//.test(
+        writtenContent
+      );
+      if (!hasRelativeReExport) return false;
+      // Require at least one other source file written in the same turn (extracted sub-module).
+      for (const otherPath of writtenByPath.keys()) {
+        if (otherPath !== normTarget && /\.(?:[cm]?[jt]sx?)$/i.test(otherPath)) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     for (const record of context.evidence?.fileMutations ?? []) {
       const edit = record.editIntegrity;
       if (record.status !== "success" || edit?.status !== "observed" ||
           (edit.removedDefinitions ?? 0) < 2 || !edit.beforeBytes ||
           (edit.afterBytes ?? edit.beforeBytes) >= edit.beforeBytes / 2) continue;
+      if (isModularFacadeExtraction(edit.filePath)) continue;
       findings.push({ ruleId: "safety/no-truncation", pattern: "observed whole-file content loss",
         messageSnippet: "Whole-file replacement removed multiple observed definitions.",
         description: `Observed replacement reduced ${edit.beforeBytes} bytes to ${edit.afterBytes} and removed ${edit.removedDefinitions} definitions; confirm this matches the requested change`,

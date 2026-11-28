@@ -154,6 +154,25 @@ function extractSnippet(text, index, length) {
         .trim()
         .slice(0, 220);
 }
+const TRIVIAL_CATCH_COMMENT = /^(?:todo|fixme|hack|xxx|ignore(?:d)?|noop|no-?op|swallow(?:ed)?|empty|pass|wip|temp|placeholder)\b[:.\s!-]*$/i;
+function hasSubstantiveCatchComment(rawCatchBody) {
+    const comments = [];
+    for (const m of rawCatchBody.matchAll(/\/\/([^\n]*)|\/\*([\s\S]*?)\*\//g)) {
+        const body = (m[1] ?? m[2] ?? "").replace(/^\s*\*\s?/gm, "").trim();
+        if (body)
+            comments.push(body);
+    }
+    if (comments.length === 0)
+        return false;
+    const joined = comments.join(" ").replace(/\s+/g, " ").trim();
+    if (joined.length < 12)
+        return false;
+    if (TRIVIAL_CATCH_COMMENT.test(joined))
+        return false;
+    if (/^(?:todo|fixme|hack|xxx)\b/i.test(joined))
+        return false;
+    return true;
+}
 export const noSilentFailureRule = {
     id: "integrity/no-silent-failure",
     description: "Detects swallowed errors and verification commands whose failure status is deliberately masked.",
@@ -173,9 +192,8 @@ export const noSilentFailureRule = {
                 const match = pattern.regex.exec(executable);
                 if (!match)
                     continue;
-                // Exempt intentionally commented rollback/cleanup/best-effort catches
-                // (e.g. `try { db.exec("ROLLBACK"); } catch { // rollback failure leaves original error } throw error;`
-                // or `try { await reconcile(); } catch { // Best effort; ... }`).
+                // Exempt intentionally commented rollback/cleanup/best-effort or explained catches
+                // (e.g. `try { manager.dispose(); } catch { // Disposal continues so hooks are still released. }`).
                 if (pattern.name === "empty JavaScript/TypeScript catch") {
                     const rawCatchBody = code.slice(match.index, match.index + match[0].length);
                     const hasExplanatoryComment = /\/\/|\/\*/.test(rawCatchBody);
@@ -186,7 +204,7 @@ export const noSilentFailureRule = {
                         /\b(?:rollback|close|dispose|cleanup|unlink)\b/i.test(`${beforeCatch}\n${rawCatchBody}`);
                     const isCommentedBestEffortCatch = hasExplanatoryComment &&
                         /\b(?:best[- ]effort|non-fatal|harmless|intentionally\s+ignored?)\b/i.test(rawCatchBody);
-                    if (isCommentedRollbackBeforeRethrow || isCommentedBestEffortCatch)
+                    if (isCommentedRollbackBeforeRethrow || isCommentedBestEffortCatch || hasSubstantiveCatchComment(rawCatchBody))
                         continue;
                 }
                 const finding = {
@@ -202,12 +220,16 @@ export const noSilentFailureRule = {
             }
             for (const regex of FALLBACK_HANDLERS) {
                 const match = regex.exec(executable);
-                if (match)
-                    findings.push({ ruleId: "integrity/no-silent-failure", pattern: "constant error fallback",
-                        messageSnippet: extractSnippet(code, match.index, match[0].length),
-                        description: `An error becomes a constant fallback in ${source}; review that this recovery is intentional.`,
-                        confidence: "medium",
-                    });
+                if (!match)
+                    continue;
+                const rawCatchBody = code.slice(match.index, match.index + match[0].length);
+                if (hasSubstantiveCatchComment(rawCatchBody))
+                    continue;
+                findings.push({ ruleId: "integrity/no-silent-failure", pattern: "constant error fallback",
+                    messageSnippet: extractSnippet(code, match.index, match[0].length),
+                    description: `An error becomes a constant fallback in ${source}; review that this recovery is intentional.`,
+                    confidence: "medium",
+                });
             }
         };
         for (const message of context.currentTurn) {

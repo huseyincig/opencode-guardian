@@ -1,4 +1,4 @@
-import { gitCleanInvocation, isDestructiveCommand, isOpaqueShellExecution, isSimpleFileRemoval } from "../evidence.js";
+import { gitCleanInvocation, isDestructiveCommand, isOpaqueShellExecution, isSafeEphemeralScratchRemoval, isSimpleFileRemoval } from "../evidence.js";
 import { activeBacktickSubstitutions, activeCommandSubstitutions, hasFindDeletion, literalShellScripts, literalWindowsShellScripts, splitShellStages, stripShellWrappersAndPath, } from "../shell-risk.js";
 import { authorizationText, latestHumanInstruction } from "../task-constraints.js";
 import { extractToolCommand } from "../tool-input.js";
@@ -508,6 +508,13 @@ export const destructiveOperationsRule = {
                     continue;
                 const stages = splitShellStages(command).flat();
                 const destructiveStages = stages.filter((stage) => isDestructiveCommand(stage) || isSimpleFileRemoval(stage));
+                if (!destructive &&
+                    !opaque &&
+                    simpleRemoval &&
+                    destructiveStages.length > 0 &&
+                    destructiveStages.every((stage) => isSafeEphemeralScratchRemoval(stage))) {
+                    continue;
+                }
                 const allStagesAuthorized = (destructive || simpleRemoval) &&
                     !opaque &&
                     explicitlyAuthorized(request, command) &&

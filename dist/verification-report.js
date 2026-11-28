@@ -7,15 +7,15 @@ function summary(format, counts) {
         return undefined;
     return result;
 }
-/** Only complete, anchored aggregate summaries in bounded tool output. */
-export function parseTestSummary(output) {
+/** Parse all complete, anchored aggregate test summaries in bounded tool output. */
+export function parseAllTestSummaries(output) {
     if (output.length > MAX_OUTPUT)
-        return undefined;
+        return [];
     // oxlint-disable-next-line no-control-regex -- ANSI terminal escape sequences.
     const text = output.replace(/\x1b\[[0-9;]*m/g, "").replace(/\r/g, "");
+    const results = [];
     const nodeStarts = [...text.matchAll(/^(?:#|ℹ)\s+tests\s+(\d+)\s*$/gm)];
-    const node = nodeStarts.at(-1);
-    if (node) {
+    for (const node of nodeStarts) {
         const tail = text.slice(node.index, node.index + 1024);
         const read = (key) => {
             const m = new RegExp(`^(?:#|ℹ)\\s+${key}\\s+(\\d+)\\s*$`, "m").exec(tail);
@@ -23,11 +23,21 @@ export function parseTestSummary(output) {
         };
         const passed = read("pass"), failed = read("fail");
         if (passed === undefined || failed === undefined)
-            return undefined;
-        return summary("node", { total: Number(node[1]), passed, failed,
-            skipped: read("skipped") ?? 0, cancelled: read("cancelled") ?? 0, todo: read("todo") ?? 0 });
+            continue;
+        const parsed = summary("node", {
+            total: Number(node[1]),
+            passed,
+            failed,
+            skipped: read("skipped") ?? 0,
+            cancelled: read("cancelled") ?? 0,
+            todo: read("todo") ?? 0,
+        });
+        if (parsed)
+            results.push(parsed);
     }
-    for (const line of text.split("\n").reverse()) {
+    if (results.length > 0)
+        return results;
+    for (const line of text.split("\n")) {
         const jest = /^Tests:\s+(.+)$/.exec(line.trim());
         const vitest = /^Tests\s+(.+?)\s+\((\d+)\)\s*$/.exec(line.trim());
         const pytest = /^=+\s*(.+?)\s+in\s+[\d.]+(?:s|\s+seconds?)\s*=*$/.exec(line.trim());
@@ -61,10 +71,17 @@ export function parseTestSummary(output) {
             continue;
         if (format === "pytest")
             total = Object.values(counts).reduce((sum, n) => sum + n, 0);
-        if (total !== undefined)
-            return summary(format, { ...counts, total });
+        if (total !== undefined) {
+            const parsed = summary(format, { ...counts, total });
+            if (parsed)
+                results.push(parsed);
+        }
     }
-    return undefined;
+    return results;
+}
+/** Only complete, anchored aggregate summaries in bounded tool output. */
+export function parseTestSummary(output) {
+    return parseAllTestSummaries(output).at(-1);
 }
 /** A failed host result is never promoted by a passing text summary. */
 export function testOutcomeReason(command, exitCode, counts) {

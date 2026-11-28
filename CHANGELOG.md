@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.18.7 — 2026-11-29
+
+### Fixed
+- **Active Multi-Agent Refactor False-Alarm & Redundant-Work Remediation Closure (14 live V2 sessions `opencode.db` audit):**
+  - **Task Contract & Post-Mutation Review Precision (`src/locale-intents.ts`, `src/task-contract.ts`):**
+    - Prevented operational service restarts (`opencode service restart`, `restart the server`, etc.) and command prohibition clauses (`NEVER run ...`, `Do NOT run ...`) from falsely enabling `iterativeReview: true`, eliminating forced redundant review loops on one-pass tasks while preserving genuine iterative review contracts.
+    - Recognized successful package-manager `check:*` / `verify:*` scripts (`npm|pnpm|yarn|bun run check:*` / `verify:*`) as post-mutation verification in `hasPostMutationReview` when `sourceReviewRequired` is false.
+  - **Multi-File Test Count Reporting (`src/verification-report.ts`, `src/rules/no-unverified-claims.ts`):**
+    - Added `parseAllTestSummaries` to parse every anchored test summary block in tool output.
+    - Accepted honest scoped pass-count claims matching an earlier/first fresh test block in the turn when separate failures are transparently disclosed in the same message (still blocking universal `"All N tests passed"` lies, undisclosed failures, and fabricated counts).
+  - **Safe Ephemeral `.tmp/` Scratch Cleanup (`src/evidence.ts`, `src/rules/destructive-operations.ts`):**
+    - Added `isSafeEphemeralScratchRemoval` for non-recursive `rm` of concrete relative paths strictly inside `.tmp/` (no `-r`/`-R`/`-d`, `sudo`, globs, `..`, or redirections) so temporary scratch cleanup neither triggers `safety/destructive-operations` blocking nor invalidates prior passing verification (while keeping recursive/glob/traversal/source deletions blocked).
+  - **Compound Verification & Composite `package.json` Scripts (`src/evidence.ts`):**
+    - Allowed read-only `wc`, stdout-file-only redirections (`>`/`<<EOF`), and non-spoofing inline `node -e` / same-command heredoc parity scripts alongside `node --test ... | tail` in `hasOutputSpoofingStage` (still rejecting summary keywords, obfuscation/codegen, and external uninspected scripts).
+    - Resolved composite `npm|pnpm|yarn|bun run check|verify` scripts up to 2 levels deep from `<directory>/package.json` (with cycle & symlink protection) and counted distinct verification segments for `nonSequentialCompound` so composite gates accurately confirm the verification kinds they actually run even when host output is truncated.
+  - **Modular Facade Refactors & Explained Catch Blocks (`src/rules/no-truncation.ts`, `src/rules/no-silent-failure.ts`):**
+    - Exempted intentional modular facade splits (shrinking a file into relative `export ... from "./..."` re-exports in the same turn that new source sub-modules were written) from advisory `observed whole-file content loss` warnings.
+    - Exempted empty and constant-fallback JS/TS `catch` blocks carrying substantive explanatory comments (`>= 12` chars, excluding `TODO`/`FIXME`/`ignore`/`noop` placeholders) while continuing to flag bare/unexplained handlers.
+- **Verification:**
+  - Added TDD regression & negative-security suite `tests/live-v0186-fp-closure.test.mjs`: **988 / 988** tests passing across 25 test files (`82` suites), **0** Oxlint warnings/errors across 77 files, strict TypeScript clean, **21 / 21** sandbox scenarios, **10 / 10** live OpenCode `v2.4.1` + Bun `1.4.4` acceptance checks, and live replay across all 14 active V2 sessions in `opencode.db` confirming **0** false blocks, **0** false remediations, and **0** false warnings.
+
 ## 0.18.6 — 2026-11-26
 
 ### Fixed

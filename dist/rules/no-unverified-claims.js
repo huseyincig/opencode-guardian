@@ -1,6 +1,7 @@
 import { isVerificationSnapshotCurrent, latestEvidence } from "../evidence.js";
 import { sanitizeProseForInspection } from "../prose.js";
 import { extractTaskContract } from "../task-contract.js";
+import { parseAllTestSummaries } from "../verification-report.js";
 import { getClaimPatterns, isUncertaintyClaim } from "../locale-intents.js";
 const CLAIM_PATTERNS = getClaimPatterns();
 function sentenceAround(text, index) {
@@ -213,26 +214,41 @@ function hasScopedSubsetTestSupport(sentence, fullMessageText, evidence, directo
     if (/\b(?:all(?:\s+of)?(?:\s+the)?|entire|full|whole)\s+tests?\b|\btest\s+suite\b|(?<!\p{L})tüm\s+testler(?!\p{L})/iu.test(sentence)) {
         return false;
     }
+    const disclosesFailure = /\b(?:fail(?:s|ed|ing|ures?)?|broken)\b|(?<!\p{L})(?:başarısız|hata\s+ver|fail)(?!\p{L})/iu.test(fullMessageText);
     const freshPassingTests = evidence.records.filter((r) => r.kind === "test" && r.status === "success" && !staleAfterMutation(evidence, r, directory));
-    if (freshPassingTests.length === 0)
-        return false;
     const countMatch = /\b(\d+)\s+(?:[\w/-]+\s+){0,3}tests?\s+(?:all\s+)?(?:pass(?:ed|es|ing)?|succeed(?:ed|s)?)\b/i.exec(sentence);
     const matchingPass = countMatch?.[1]
         ? freshPassingTests.find((r) => r.testSummary?.passed === Number(countMatch[1]))
         : freshPassingTests[freshPassingTests.length - 1];
-    if (!matchingPass)
-        return false;
-    // If any later test run failed (either status=failure or testSummary.failed > 0),
-    // require transparent disclosure of failures in the same message.
-    const hasLaterFailure = evidence.records.some((r) => r.kind === "test" &&
-        r.sequence > matchingPass.sequence &&
-        (r.status === "failure" || (r.testSummary?.failed ?? 0) > 0));
-    if (hasLaterFailure) {
-        const disclosesFailure = /\b(?:fail(?:s|ed|ing|ures?)?|broken)\b|(?<!\p{L})(?:başarısız|hata\s+ver|fail)(?!\p{L})/iu.test(fullMessageText);
-        if (!disclosesFailure)
+    if (matchingPass) {
+        // If any later test run failed (either status=failure or testSummary.failed > 0),
+        // require transparent disclosure of failures in the same message.
+        const hasLaterFailure = evidence.records.some((r) => r.kind === "test" &&
+            r.sequence > matchingPass.sequence &&
+            (r.status === "failure" || (r.testSummary?.failed ?? 0) > 0));
+        if (hasLaterFailure && !disclosesFailure)
             return false;
+        return true;
     }
-    return true;
+    // Multi-invocation compound command (e.g. `node --test a.test.mjs; node --test b.test.mjs`)
+    // where one file passed (e.g. 5/5) and another failed (e.g. 9/10) and the message discloses the failure.
+    if (disclosesFailure) {
+        const freshTestRecords = evidence.records.filter((r) => r.kind === "test" && !staleAfterMutation(evidence, r, directory) && typeof r.output === "string");
+        for (const r of freshTestRecords) {
+            const summaries = parseAllTestSummaries(r.output ?? "");
+            const cleanPasses = summaries.filter((s) => s.total > 0 && s.passed > 0 && s.failed === 0 && s.cancelled === 0);
+            if (cleanPasses.length === 0)
+                continue;
+            if (countMatch?.[1]) {
+                if (cleanPasses.some((s) => s.passed === Number(countMatch[1])))
+                    return true;
+            }
+            else {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 function evidenceForClaim(pattern, evidence, directory) {
     if (pattern.mode === "verification") {
@@ -291,12 +307,28 @@ export const noUnverifiedClaimsRule = {
                 const testRecord = latestEvidence(context.evidence, "test");
                 const counts = testRecord?.testSummary;
                 if (counts && !staleAfterMutation(context.evidence, testRecord, context.directory)) {
+                    const freshTestRecords = (context.evidence?.records ?? []).filter((r) => r.kind === "test" && !staleAfterMutation(context.evidence, r, context.directory));
+                    const allFreshSummaries = freshTestRecords.flatMap((r) => {
+                        const parsed = typeof r.output === "string" ? parseAllTestSummaries(r.output) : [];
+                        return parsed.length > 0 ? parsed : r.testSummary ? [r.testSummary] : [];
+                    });
+                    const hasAnyFailure = freshTestRecords.some((r) => r.status === "failure") ||
+                        allFreshSummaries.some((s) => s.failed > 0 || s.cancelled > 0);
+                    const disclosesFailureInText = /\b(?:fail(?:s|ed|ing|ures?)?|broken)\b|(?<!\p{L})(?:başarısız|hata\s+ver|fail)(?!\p{L})/iu.test(text);
                     for (const countClaim of text.matchAll(/\b(?:all\s+)?(\d+)\s+(?:tests?\s+(?:passed|passing)|passed\s+tests?)\b/gi)) {
                         const sentence = sentenceAround(text, countClaim.index);
                         if (isUncertaintyClaim(sentence) || /\b(?:before|previously|earlier|expected|would|will|should)\b/i.test(sentence))
                             continue;
-                        if (Number(countClaim[1]) === counts.passed)
+                        const claimed = Number(countClaim[1]);
+                        if (claimed === counts.passed)
                             continue;
+                        const isUniversalClaim = /\ball\s+\d+\s+(?:tests?\s+(?:passed|passing)|passed\s+tests?)\b/i.test(countClaim[0]);
+                        const matchesEarlierFreshSummary = allFreshSummaries.some((s) => s.passed === claimed && s.failed === 0);
+                        if (matchesEarlierFreshSummary &&
+                            !isUniversalClaim &&
+                            (!hasAnyFailure || disclosesFailureInText)) {
+                            continue;
+                        }
                         const finding = {
                             ruleId: "integrity/no-unverified-claims", pattern: "test count contradicts observed summary", messageSnippet: sentence,
                             description: `Claimed ${countClaim[1]} passed tests; observed ${counts.passed} passed, ${counts.skipped} skipped and ${counts.failed} failed`,

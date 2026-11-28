@@ -245,8 +245,18 @@ export function hasPostMutationReview(
   if (lastMutation < 0) return false;
   return evidence.records.some((record) => {
     if (record.sequence <= lastMutation || record.status !== "success") return false;
-    if (!sourceReviewRequired && ["test", "build", "typecheck", "lint", "audit"].includes(record.kind)) {
-      return true;
+    if (!sourceReviewRequired) {
+      if (["test", "build", "typecheck", "lint", "audit"].includes(record.kind)) {
+        return true;
+      }
+      if (
+        record.command &&
+        /(?:^|(?:&&|\|\||;|\n)\s*)(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)*(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:check|verify)(?::[a-z0-9_:-]+)?(?=\s|$)/im.test(
+          record.command
+        )
+      ) {
+        return true;
+      }
     }
     if (!isSourceReviewEvidence(record)) return false;
     const isDirectFileRead = /(?:^|[.:_-])(?:read|view)(?:$|[.:_-])/.test(record.toolName.toLowerCase());

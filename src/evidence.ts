@@ -407,6 +407,10 @@ function isBenignSummaryPassthroughStage(stage: string): boolean {
   ) {
     return true;
   }
+  // Allow read-only `wc` line/word/byte count commands (cannot forge structured test/lint summaries).
+  if (!/[<>`]|(?:\$\()/.test(lowerStage) && /^wc(?:\s+-[lwcLm]+)*(?:\s+[^\s;&|<>]+)*$/i.test(lowerStage)) {
+    return true;
+  }
   // Allow stdin-only tee (copies stdin through to stdout while logging to file; never `<` redirect).
   if (!/</.test(lowerStage) && /^tee(?:\s+-[ai]+)*\s+[^<>\s]+(?:\s+[^<>\s]+)*$/i.test(lowerStage)) {
     return true;
@@ -489,11 +493,61 @@ function isBenignSummaryPassthroughStage(stage: string): boolean {
   return false;
 }
 
+const SPOOFING_JS_CODE_SIGNAL =
+  /(?:\b(?:tests?|pass(?:ed|ing)?|fail(?:ed|ing|ures?)?|skipped|suites|duration_ms|warnings?|errors?|fromCharCode|Buffer|atob|eval|Function|unescape|decodeURI|decodeURIComponent|String\.raw)\b|ℹ|#\s*tests|\\x[0-9a-f]{2}|\\u[0-9a-f{])/i;
+
+function isBenignInlineNodeCheckCode(code: string): boolean {
+  if (!code || code.length > 4000) return false;
+  return !SPOOFING_JS_CODE_SIGNAL.test(code);
+}
+
+function extractHeredocWrittenFiles(command: string): Map<string, string> {
+  const files = new Map<string, string>();
+  const re = /(?:^|[;\n&|]\s*)(?:cat|tee)\s*(?:>>?\s*([^\s;&|<]+)\s*<<-?\s*['"\\]?([A-Za-z0-9_.-]+)['"]?|<<-?\s*['"\\]?([A-Za-z0-9_.-]+)['"]?\s*>>?\s*([^\s;&|<]+))[^\n]*\n([\s\S]*?)\n[ \t]*(\2|\3)(?=\s*(?:\n|$))/gm;
+  let match = re.exec(command);
+  while (match) {
+    const filePath = (match[1] ?? match[4] ?? "").replace(/^["']|["']$/g, "").replace(/^\.\//, "");
+    const body = match[5] ?? "";
+    if (filePath) files.set(filePath, body);
+    match = re.exec(command);
+  }
+  return files;
+}
+
+function isNonSpoofingNodeStage(stage: string, heredocFiles: ReadonlyMap<string, string>): boolean {
+  const trimmed = stage.trim();
+  // Inline `node -e "..."` / `node -e '...'` (no redirects/pipes)
+  const inlineMatch = /^node(?:\s+--?[a-z0-9-]+(?:=\S+)?)*\s+(?:-e|--eval)\s+(?:"((?:\\.|[^"\\])*)"|'([^']*)')\s*$/is.exec(
+    trimmed
+  );
+  if (inlineMatch) {
+    const code = inlineMatch[1] ?? inlineMatch[2] ?? "";
+    return isBenignInlineNodeCheckCode(code);
+  }
+  // `node <script>` ONLY when `<script>` was created literally via heredoc in this same command!
+  const fileMatch = /^node(?:\s+--?[a-z0-9-]+(?:=\S+)?)*\s+["']?([^\s"';&|<>]+)["']?\s*$/i.exec(trimmed);
+  if (fileMatch?.[1]) {
+    const norm = fileMatch[1].replace(/^\.\//, "");
+    const body = heredocFiles.get(norm);
+    if (body !== undefined) {
+      return isBenignInlineNodeCheckCode(body);
+    }
+  }
+  return false;
+}
+
+function hasStdoutFileRedirectOnly(stage: string): boolean {
+  // e.g. `cat > .tmp/hi-scratch/parity.mjs <<'EOF'` (stdout goes to a file, 0 bytes to command stdout).
+  if (/^\s*tee\b/i.test(stage)) return false;
+  return /(?:^|\s)(?:1)?>{1,2}\s*(?!&)(?:"[^"]+"|'[^']+'|[^\s;&|<>]+)/.test(stage);
+}
+
 function hasOutputSpoofingStage(command: string, outputText = ""): boolean {
   if (!command) return false;
   // Identify top-level `;`-separated `grep ...; echo <LABEL>=$?` pairs where output proves `<LABEL>=1`
   // (grep matched 0 lines -> 0 bytes of stdout -> cannot spoof any summary).
   const zeroOutputGrepStages = new Set<string>();
+  const heredocFiles = extractHeredocWrittenFiles(command);
   if (outputText) {
     const segs = splitTopLevelShellSegments(command);
     for (let i = 0; i + 1 < segs.length; i++) {
@@ -513,10 +567,50 @@ function hasOutputSpoofingStage(command: string, outputText = ""): boolean {
   }
   const stages = executableShellStages(command, 0, true);
   if (stages.length === 0) return true;
-  return stages.some((stage) => !zeroOutputGrepStages.has(stage) && !isBenignSummaryPassthroughStage(stage));
+  return stages.some(
+    (stage) =>
+      !zeroOutputGrepStages.has(stage) &&
+      !isBenignSummaryPassthroughStage(stage) &&
+      !hasStdoutFileRedirectOnly(stage) &&
+      !isNonSpoofingNodeStage(stage, heredocFiles)
+  );
 }
 
-function classifyCommand(command: string, toolName: string): EvidenceKind[] {
+function readCompositePackageScript(directory: string | undefined, scriptName: string): string | undefined {
+  if (!directory) return undefined;
+  let fd: number | undefined;
+  try {
+    const root = fs.realpathSync(directory);
+    const pkgPath = path.join(root, "package.json");
+    const realPkg = fs.realpathSync(pkgPath);
+    if (path.dirname(realPkg) !== root) return undefined;
+    fd = fs.openSync(
+      realPkg,
+      fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0)
+    );
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > 64 * 1024) return undefined;
+    const buf = Buffer.alloc(stat.size);
+    const bytes = stat.size > 0 ? fs.readSync(fd, buf, 0, stat.size, 0) : 0;
+    const parsed = JSON.parse(buf.subarray(0, bytes).toString("utf8")) as { scripts?: Record<string, unknown> };
+    const value = parsed?.scripts?.[scriptName];
+    return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function classifyCommand(
+  command: string,
+  toolName: string,
+  directory?: string,
+  compositeDepth = 0,
+  visitedScripts?: Set<string>
+): EvidenceKind[] {
   const stages = executableShellStages(command);
   const toolAction = extractToolAction(toolName);
   const kinds = new Set<EvidenceKind>();
@@ -571,6 +665,32 @@ function classifyCommand(command: string, toolName: string): EvidenceKind[] {
     anyVerificationStage(/^(?:pip-audit|cargo\s+audit|govulncheck|bundle\s+audit)\b/)
   ) {
     kinds.add("audit");
+  }
+
+  // Composite package-manager check/verify scripts (e.g. `npm run check` -> `npm test` -> `npm run build`):
+  // expand `check|verify` at top-level and `check|verify|test` one level inside, with cycle protection,
+  // so only verification kinds actually invoked in package.json count.
+  if (compositeDepth < 2 && directory) {
+    const visited = visitedScripts ?? new Set<string>();
+    const scriptPattern =
+      compositeDepth === 0
+        ? /^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(check|verify)(?:\s|$)/i
+        : /^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(check|verify|test)(?:\s|$)/i;
+    for (const stage of stages) {
+      if (exploratoryVerification.test(stage)) continue;
+      const m = scriptPattern.exec(stage);
+      if (!m?.[1]) continue;
+      const scriptName = m[1].toLowerCase();
+      if (visited.has(scriptName)) continue;
+      const scriptBody = readCompositePackageScript(directory, scriptName);
+      if (!scriptBody) continue;
+      visited.add(scriptName);
+      for (const subKind of classifyCommand(scriptBody, toolName, directory, compositeDepth + 1, visited)) {
+        if (["test", "build", "typecheck", "lint", "audit"].includes(subKind)) {
+          kinds.add(subKind);
+        }
+      }
+    }
   }
 
   if (
@@ -802,14 +922,62 @@ export function isSimpleFileRemoval(command: string, depth = 0): boolean {
   ].some((nested) => isSimpleFileRemoval(nested, depth + 1));
 }
 
+/**
+ * True ONLY for non-recursive `rm` of concrete relative file paths strictly inside `.tmp/`
+ * (no sudo, no -r/-R/--recursive, no globs, no `..`, no substitutions/redirections).
+ */
+export function isSafeEphemeralScratchRemoval(command: string): boolean {
+  const trimmed = command.trim();
+  if (!trimmed || /[;&|\n\x60$<>]/.test(trimmed)) return false;
+  if (/^\s*sudo\b/i.test(trimmed)) return false;
+  const match = /^(?:\/(?:[A-Za-z0-9._-]+\/)+)?rm\s+(.+)$/i.exec(trimmed);
+  if (!match?.[1]) return false;
+  const tokens = match[1].match(/"(?:\\.|[^"\\])*"|'[^']*'|\S+/g) ?? [];
+  const targets: string[] = [];
+  let endOfOpts = false;
+  for (const rawTok of tokens) {
+    const tok =
+      (rawTok.startsWith('"') && rawTok.endsWith('"')) || (rawTok.startsWith("'") && rawTok.endsWith("'"))
+        ? rawTok.slice(1, -1)
+        : rawTok;
+    if (!endOfOpts && tok === "--") {
+      endOfOpts = true;
+      continue;
+    }
+    if (!endOfOpts && tok.startsWith("-")) {
+      if (tok === "--recursive" || /^-[a-zA-Z]*[rR]/.test(tok) || tok === "--dir" || /^-[a-zA-Z]*d/.test(tok)) {
+        return false;
+      }
+      continue;
+    }
+    targets.push(tok);
+  }
+  if (targets.length === 0) return false;
+  return targets.every((target) => {
+    if (!target || /[*?[\]{}~]/.test(target)) return false;
+    const norm = target.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!norm.startsWith(".tmp/") || norm === ".tmp/") return false;
+    const segments = norm.split("/");
+    return segments.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
+  });
+}
+
 /** Include recognized hidden deletions when ordering review/test evidence. */
 function isLikelyShellFileDeletion(command: string, depth = 0): boolean {
-  if (shellCommandVariants(command).some((candidate) =>
-    /^\s*(?:sudo\s+)?(?:rm|unlink|trash)(?=\s|$)(?!\s+--(?:help|version)\b)/i.test(candidate) ||
-    GIT_RESET_INVOCATION.test(candidate) ||
-    isDestructiveGitClean(candidate) ||
-    hasFindDeletion(candidate)
-  )) return true;
+  if (shellCommandVariants(command).some((candidate) => {
+    if (
+      /^\s*(?:sudo\s+)?(?:rm|unlink|trash)(?=\s|$)(?!\s+--(?:help|version)\b)/i.test(candidate) &&
+      isSafeEphemeralScratchRemoval(candidate)
+    ) {
+      return false;
+    }
+    return (
+      /^\s*(?:sudo\s+)?(?:rm|unlink|trash)(?=\s|$)(?!\s+--(?:help|version)\b)/i.test(candidate) ||
+      GIT_RESET_INVOCATION.test(candidate) ||
+      isDestructiveGitClean(candidate) ||
+      hasFindDeletion(candidate)
+    );
+  })) return true;
   if (depth >= 4) return false;
   return [
     ...activeCommandSubstitutions(command),
@@ -1579,19 +1747,21 @@ function recordFromPart(part: MessagePart, sequence: number, directory?: string)
   const executionCwd = cwdAnalysis.finalCwd;
   const foreignCwd = cwdAnalysis.hasForeignVerificationCwd;
 
-  const kinds = classifyCommand(command, toolName);
+  const kinds = classifyCommand(command, toolName, executionCwd ?? directory);
   const verificationKindCount = kinds.filter((kind) =>
     verificationKinds.has(kind)
   ).length;
   const hasNonAndSeparator =
     Boolean(command) && hasNonAndSeparatorRecursive(command);
+  const topSegments = command ? splitTopLevelShellSegments(command) : [];
+  const verificationSegmentCount = topSegments.filter((seg) =>
+    classifyCommand(seg.text, toolName, executionCwd ?? directory).some((k) => verificationKinds.has(k))
+  ).length;
   const nonSequentialCompound =
-    (verificationKindCount > 1 && hasNonAndSeparator) ||
+    (verificationSegmentCount > 1 && hasNonAndSeparator) ||
     hasTrailingSeparatorAfterVerification(command, toolName, verificationKinds);
   const pipedWithoutPipefail =
     hasPipedVerificationWithoutPipefail(command, toolName, verificationKinds);
-
-  const topSegments = command ? splitTopLevelShellSegments(command) : [];
   const lastShellMutationSegIdx = (() => {
     let idx = -1;
     for (let i = 0; i < topSegments.length; i++) {

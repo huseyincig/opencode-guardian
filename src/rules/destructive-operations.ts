@@ -4,7 +4,7 @@ import type {
   RuleResult,
   TurnInspectionContext,
 } from "../types.js";
-import { gitCleanInvocation, isDestructiveCommand, isOpaqueShellExecution, isSimpleFileRemoval } from "../evidence.js";
+import { gitCleanInvocation, isDestructiveCommand, isOpaqueShellExecution, isSafeEphemeralScratchRemoval, isSimpleFileRemoval } from "../evidence.js";
 import {
   activeBacktickSubstitutions,
   activeCommandSubstitutions,
@@ -589,6 +589,15 @@ export const destructiveOperationsRule: GuardRule = {
         const destructiveStages = stages.filter(
           (stage) => isDestructiveCommand(stage) || isSimpleFileRemoval(stage)
         );
+        if (
+          !destructive &&
+          !opaque &&
+          simpleRemoval &&
+          destructiveStages.length > 0 &&
+          destructiveStages.every((stage) => isSafeEphemeralScratchRemoval(stage))
+        ) {
+          continue;
+        }
         const allStagesAuthorized =
           (destructive || simpleRemoval) &&
           !opaque &&

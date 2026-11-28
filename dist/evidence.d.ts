@@ -12,6 +12,11 @@ export declare function isDestructiveCommand(command: string, depth?: number): b
 /** Recognize actual literal rm invocations, not quoted examples or help output.
  * Separate from recursive-force classification to preserve existing evidence kinds. */
 export declare function isSimpleFileRemoval(command: string, depth?: number): boolean;
+/**
+ * True ONLY for non-recursive `rm` of concrete relative file paths strictly inside `.tmp/`
+ * (no sudo, no -r/-R/--recursive, no globs, no `..`, no substitutions/redirections).
+ */
+export declare function isSafeEphemeralScratchRemoval(command: string): boolean;
 export declare function extractMutatedFilePaths(part: MessagePart): string[];
 export declare function extractMutatedFilePath(part: MessagePart): string | undefined;
 export declare function calculateProductFingerprint(directory?: string, files?: Iterable<string>): string;

@@ -389,10 +389,13 @@ export function classifyAgentReport(input) {
     return { state, hasClearBlocker, isClosing, isInProgress };
 }
 // Task Contract extraction helpers
+const OPERATIONAL_RESTART_PRE = "(?:service|server|daemon|process|container|app|opencode|system|systemd|docker|pm2|nginx|redis|postgres|mysql|dev|host|worker)";
+const NON_OPERATIONAL_RESTART = `(?<!\\b${OPERATIONAL_RESTART_PRE}\\s+)restart(?!\\s+(?:the\\s+)?${OPERATIONAL_RESTART_PRE}\\b)`;
 const UNTIL_LOOP_CLAUSE = "\\buntil\\s+(?:there\\s+(?:are|is)\\s+)?(?:(?:no|zero|0)\\s+(?:(?:more|new|further|remaining)\\s+)?(?:issues?|errors?|bugs?|defects?|findings?|failures?|warnings?|problems?)|all\\s+(?:issues?|errors?|bugs?|defects?|findings?|tests?)|every\\s+(?:issue|error|bug|defect|finding)|(?:everything|it|the\\s+(?:build|suite|code|repo))\\s+(?:is\\s+)?(?:clean|green|passing|fixed|resolved)|(?:clean|green|passing|pass(?:es)?|fixed|resolved|done))\\b";
-const ITERATION = new RegExp(`(?:\\b(?:repeat|restart|rerun|re-run|again|every\\s+(?:time|round)|each\\s+(?:time|round))\\b|${UNTIL_LOOP_CLAUSE}|(?<!\\p{L})(?:tekrar|yeniden|baştan|her\\s+(?:turda|tura|seferinde|hata|bir\\s+hata)|hata\\s+kalmayana|bulmayana|sıfır\\s+hata)(?!\\p{L}))`, "iu");
+const ITERATION = new RegExp(`(?:\\b(?:repeat|${NON_OPERATIONAL_RESTART}|rerun|re-run|again|every\\s+(?:time|round)|each\\s+(?:time|round))\\b|${UNTIL_LOOP_CLAUSE}|(?<!\\p{L})(?:tekrar|yeniden|baştan|her\\s+(?:turda|tura|seferinde|hata|bir\\s+hata)|hata\\s+kalmayana|bulmayana|sıfır\\s+hata)(?!\\p{L}))`, "iu");
 const REVIEW = /(?:\b(?:audit|review|inspect|debug|scan|check|test|pass|iteration|issue|bug|error|defect|fix)\b|(?<!\p{L})(?:denetim|incele|kontrol|debug|test|tur|hata|sorun|düzelt|bulgu)(?!\p{L}))/iu;
-const CONTINUE = new RegExp(`(?:${UNTIL_LOOP_CLAUSE}|\\b(?:restart|repeat|rerun|re-run|again|each\\s+(?:time|round)|every\\s+(?:time|round))\\b|(?<!\\p{L})(?:tekrar|yeniden|baştan|her\\s+(?:turda|tura|seferinde|hata)|kalmayana|bulmayana)(?!\\p{L}))`, "iu");
+const CONTINUE = new RegExp(`(?:${UNTIL_LOOP_CLAUSE}|\\b(?:${NON_OPERATIONAL_RESTART}|repeat|rerun|re-run|again|each\\s+(?:time|round)|every\\s+(?:time|round))\\b|(?<!\\p{L})(?:tekrar|yeniden|baştan|her\\s+(?:turda|tura|seferinde|hata)|kalmayana|bulmayana)(?!\\p{L}))`, "iu");
+const COMMAND_PROHIBITION_CLAUSE = /\b(?:never|do\s+not|don't|dont|must\s+not|mustn't|should\s+not|shouldn't|avoid)\s+(?:run(?:ning)?|execute|executing|call(?:ing)?|invoke|invoking)\s+[^.!?\n;]+/giu;
 const NEGATED_LOOP = /(?:\b(?:do\s+not|don't|dont|never|without|stop)\s+(?:repeat|restart|rerun|re-run|again)\b|(?<!\p{L})(?:tekrarlama|tekrarlamayın|tekrar\s+etme|tekrar\s+başla(?:t)?ma|yeniden\s+başla(?:t)?ma|baştan\s+başla(?:t)?ma)(?!\p{L}))/iu;
 const SOURCE_REVIEW = /(?:\b(?:full|entire|whole|from\s+scratch|restart)\b[^.!?]{0,70}\b(?:review|inspect|scan|audit|source|code)\b|(?:\b(?:review|inspect|scan)\b|(?<!\p{L})(?:incele|denet|tara)\p{L}*)[^.!?]{0,70}(?:\b(?:again|from\s+the\s+start)\b|(?<!\p{L})(?:baştan|yeniden|tekrar)(?!\p{L}))|(?<!\p{L})(?:baştan|yeniden|tüm|bütün|satır\s+satır)(?!\p{L})[^.!?]{0,70}(?<!\p{L})(?:incele|denet|tara|kod)\p{L}*)/iu;
 const ACTION_REQUEST = /\b(?:implement|fix|change|modify|build|develop|resume|continue|write|create|add|update|complete|run|execute|start)\b|(?<!\p{L})(?:yap|yapın|uygula|uygulayın|düzelt|düzeltin|geliştir|geliştirin|devam\s+et|başla|başlayın|ekle|ekleyin|oluştur|tamamla|tamamlayın|yaz|yazın|çalıştır|çalıştırın)(?!\p{L})/iu;
@@ -471,11 +474,12 @@ export function extractAdvisoryTaskSignals(body) {
     const international = extractInternationalSignals(body);
     const negations = extractInternationalNegations(body);
     const negatedLoop = NEGATED_LOOP.test(body) || negations.iteration;
+    const positiveBody = body.replace(COMMAND_PROHIBITION_CLAUSE, " ");
     const iterativeReview = !exploratory &&
         !isPureDiagnosticQuestion(body) &&
         !negatedLoop &&
         (international?.iterativeReview === true ||
-            (ITERATION.test(body) && REVIEW.test(body) && CONTINUE.test(body)));
+            (ITERATION.test(positiveBody) && REVIEW.test(positiveBody) && CONTINUE.test(positiveBody)));
     const regexVerifications = VERIFICATION_REQUESTS
         .filter(({ kind, expression }) => expression.test(body) && !deniedVerification(body, kind))
         .map(({ kind }) => kind);
@@ -486,7 +490,7 @@ export function extractAdvisoryTaskSignals(body) {
     return {
         explicitAction: (!exploratory && ACTION_REQUEST.test(body)) || (international?.explicitAction ?? false) || iterativeReview,
         iterativeReview,
-        requiresSourceReview: iterativeReview && (SOURCE_REVIEW.test(body) || international?.requiresSourceReview === true),
+        requiresSourceReview: iterativeReview && (SOURCE_REVIEW.test(positiveBody) || international?.requiresSourceReview === true),
         requiredVerifications: requestedVerifications,
         negatedLoop,
         exploratory,

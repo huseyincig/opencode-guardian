@@ -4,5 +4,9 @@ export declare function humanInstructionText(message: SessionMessage | undefined
 export declare function latestHumanInstruction(context: TurnInspectionContext): string;
 /** Strip examples/comments while preserving literal inline command targets. */
 export declare function authorizationText(text: string): string;
-/** Deliberately narrow English/Turkish constraints, not inferred task goals. */
+/**
+ * Whole-instruction research-only detector.
+ * A coding task that includes scoped guardrails ("No changes outside declared scope",
+ * "Do NOT edit docs/") is scoped-write, never research-only.
+ */
 export declare function hasResearchOnlyConstraint(instruction: string): boolean;

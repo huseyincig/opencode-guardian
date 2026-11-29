@@ -194,27 +194,68 @@ export const taskCompletionRule: GuardRule = {
 
       const normalizeVerificationRunner = (raw: string): string =>
         commandIdentity(raw)
+          .replace(/^(?:[a-z_][a-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)+/i, "")
           .replace(/^(?:npx(?:\s+--no-install)?|pnpm\s+exec|yarn\s+exec|bunx|npm\s+exec\s+--)\s+/i, "")
           .replace(/^(npm|pnpm|yarn|bun)\s+run\s+(test|lint|typecheck|build)(?=\s|$)/i, "$1 $2")
           .replace(/^vitest\s+run(?=\s|$)/i, "vitest");
+
+      // Extract the core verification stage from a potentially piped/compound command
+      // (e.g. `cat >> test.mjs <<'EOF'...\nHI_SKIP_DEV_SYNC=1 node --test a.mjs | grep ...; echo exit=$?`
+      // -> `node --test a.mjs`) so TDD RED->GREEN runs with different grep/tail filters still match.
+      const extractCoreVerificationStage = (raw: string, kind: string): string => {
+        const pipelines = splitShellStages(raw);
+        const kindStageRe: Record<string, RegExp> = {
+          test: /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?::[a-z0-9_-]+)?|pytest|py\.test|python(?:3)?\s+-m\s+(?:pytest|unittest)|go\s+test|cargo\s+(?:test|nextest\s+run)|node(?:\s+(?:--?[a-z0-9-]+(?:=\S+)?|(?:--import|--require|-r|--loader|--conditions|--env-file)\s+\S+))*\s+--test|jest|vitest|ava|mocha|tap|dotnet\s+test|phpunit|make\s+test)(?=\s|$)/i,
+          build: /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build(?::[a-z0-9_-]+)?|cargo\s+build|go\s+build|dotnet\s+build|make\s+build)(?=\s|$)/i,
+          typecheck: /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?typecheck(?::[a-z0-9_-]+)?|tsc|mypy|pyright)(?=\s|$)/i,
+          lint: /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?lint(?::[a-z0-9_-]+)?|eslint|oxlint|biome\s+(?:lint|check)|prettier\s+--check|stylelint|shellcheck|ruff|flake8|golangci-lint|cargo\s+clippy)(?=\s|$)/i,
+          audit: /^(?:(?:npm|pnpm|yarn)\s+audit|pip-audit|cargo\s+audit|govulncheck|bundle\s+audit)(?=\s|$)/i,
+        };
+        const matcher = kindStageRe[kind];
+        if (matcher) {
+          for (const pipeline of pipelines) {
+            const head = pipeline[0];
+            if (!head) continue;
+            const normHead = normalizeVerificationRunner(head);
+            if (matcher.test(normHead)) return normHead;
+          }
+        }
+        return normalizeVerificationRunner(raw);
+      };
+
+      const extractVerificationTargets = (coreCmd: string): string[] => {
+        const tokens = coreCmd.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+        const targets: string[] = [];
+        for (const rawTok of tokens.slice(1)) {
+          const tok = rawTok.replace(/^["']|["']$/g, "");
+          if (tok.startsWith("-")) continue;
+          if (/(?:\/|\.(?:[cm]?[jt]sx?|py|go|rs|rb|php|java|kt|cs|dart)$)/i.test(tok)) {
+            targets.push(tok.replace(/^\.\//, ""));
+          }
+        }
+        return targets;
+      };
 
       const isBroaderOrSameVerificationCommand = (
         failCmd: string,
         laterCmd: string,
         kind: string
       ): boolean => {
-        if (!["test", "lint", "typecheck", "build"].includes(kind)) return false;
-        const failNorm = normalizeVerificationRunner(failCmd);
-        const laterNorm = normalizeVerificationRunner(laterCmd);
+        if (!["test", "lint", "typecheck", "build", "audit"].includes(kind)) return false;
+        const failNorm = extractCoreVerificationStage(failCmd, kind);
+        const laterNorm = extractCoreVerificationStage(laterCmd, kind);
         if (failNorm === laterNorm) return true;
         const runnerPrefixes = [
-          /^(?:npm|pnpm|yarn|bun)\s+(?:test|lint|typecheck|build)(?=\s|$)/,
-          /^(?:pytest|py\.test|vitest|jest|cargo\s+(?:test|clippy|build)|go\s+(?:test|build)|node\s+--test|tsc|eslint|oxlint|biome\s+(?:lint|check)|ruff|mypy|pyright)(?=\s|$)/,
+          /^(?:npm|pnpm|yarn|bun)\s+(?:test|lint|typecheck|build|audit)(?=\s|$)/,
+          /^(?:pytest|py\.test|vitest|jest|cargo\s+(?:test|clippy|build)|go\s+(?:test|build)|node(?:\s+(?:--?[a-z0-9-]+(?:=\S+)?|(?:--import|--require|-r|--loader|--conditions|--env-file)\s+\S+))*\s+--test|tsc|eslint|oxlint|biome\s+(?:lint|check)|ruff|mypy|pyright)(?=\s|$)/,
         ];
         for (const prefixRe of runnerPrefixes) {
           const failPrefix = prefixRe.exec(failNorm)?.[0];
           const laterPrefix = prefixRe.exec(laterNorm)?.[0];
-          if (!failPrefix || !laterPrefix || failPrefix !== laterPrefix) continue;
+          if (!failPrefix || !laterPrefix) continue;
+          // Normalize runner family (`node --import ... --test` and `node --test` share `node --test`).
+          const family = (p: string) => (p.startsWith("node ") && p.endsWith("--test") ? "node --test" : p);
+          if (family(failPrefix) !== family(laterPrefix)) continue;
           const laterRest = laterNorm.slice(laterPrefix.length).trim();
           // Full suite / broad invocation (no focused file filter, or broad `.` / `./...` / `--noEmit`)
           if (
@@ -223,6 +264,16 @@ export const taskCompletionRule: GuardRule = {
             laterRest === "./..." ||
             laterRest === "--noemit" ||
             laterRest === "--all"
+          ) {
+            return true;
+          }
+          // Superset of focused test/lint target files (e.g. RED ran `a.test.mjs`, GREEN ran `a.test.mjs b.test.mjs c.test.mjs`).
+          const failTargets = extractVerificationTargets(failNorm);
+          const laterTargets = extractVerificationTargets(laterNorm);
+          if (
+            failTargets.length > 0 &&
+            laterTargets.length >= failTargets.length &&
+            failTargets.every((t) => laterTargets.includes(t))
           ) {
             return true;
           }
@@ -237,12 +288,29 @@ export const taskCompletionRule: GuardRule = {
         if (later.sequence <= failure.sequence || later.status !== "success") return false;
 
         if (failure.kind === "file-mutation") {
-          return Boolean(
+          if (
             later.kind === "file-mutation" &&
             failure.filePath &&
             later.filePath &&
             failure.filePath === later.filePath
-          );
+          ) {
+            return true;
+          }
+          // Compound shell command that both wrote a file (e.g. `cat >> test.mjs <<'EOF'`) and ran a
+          // verification command (`node --test test.mjs`) which exited non-zero: the mutation failure
+          // record shares the command's exit code and is resolved once the sibling verification succeeds.
+          if (!failure.filePath && failure.command && ["test", "build", "typecheck", "lint", "audit"].includes(later.kind)) {
+            const siblingVerif = evidence.failures.find(
+              (f) =>
+                Math.floor(f.sequence) === Math.floor(failure.sequence) &&
+                f.kind === later.kind &&
+                f.command === failure.command
+            );
+            if (siblingVerif && later.command && isBroaderOrSameVerificationCommand(failure.command, later.command, later.kind)) {
+              return true;
+            }
+          }
+          return false;
         }
 
         if (failure.kind === "generic" && !failure.command) {
@@ -335,9 +403,47 @@ export const taskCompletionRule: GuardRule = {
         return false;
       };
 
+      const isRecoveredIntermediateGenericFailure = (
+        failure: (typeof evidence.failures)[number]
+      ): boolean => {
+        if (failure.kind !== "generic") return false;
+        const errOut = `${failure.error ?? ""}\n${failure.output ?? ""}`;
+        // 1. Intentional NOT_VERIFIABLE / non-verifiable harness result transparently reported by the agent.
+        if (/\bnot_verifiable\b/i.test(errOut) && /\bnot_verifiable\b/i.test(prose)) {
+          return true;
+        }
+        // 2. Non-shell structured tool error (e.g. `hi_task`, `aft_inspect`) recovered by a later
+        //    successful call to the same tool (or subsequent passing verification).
+        if (!failure.command && failure.toolName) {
+          const sameToolRecovered = evidence.records.some(
+            (later) =>
+              later.sequence > failure.sequence &&
+              later.status === "success" &&
+              later.toolName === failure.toolName
+          );
+          if (sameToolRecovered) return true;
+        }
+        // 3. Intermediate shell/tool `generic` failure (e.g. ad-hoc `node -e` recon typo or intermediate
+        //    dispatch error) followed by BOTH a subsequent successful command AND subsequent passing
+        //    verification (`test`/`build`/`typecheck`/`lint`/`audit`) proves the agent recovered rather
+        //    than stopping on a broken command. Terminal unrecovered failures (no later verification)
+        //    still block strictly!
+        const hasLaterPassingVerification = evidence.records.some(
+          (later) =>
+            later.sequence > failure.sequence &&
+            later.status === "success" &&
+            ["test", "build", "typecheck", "lint", "audit"].includes(later.kind)
+        );
+        if (hasLaterPassingVerification) {
+          return true;
+        }
+        return false;
+      };
+
       const unresolvedFailures = evidence.failures.filter((failure) => {
         if (isBenignReadOnlyProbeFailure(failure)) return false;
         if (isPolicyRefusalOrRedirectFailure(failure)) return false;
+        if (isRecoveredIntermediateGenericFailure(failure)) return false;
         const hasLaterSuccess = evidence.records.some((later) =>
           resolvesFailure(failure, later)
         );

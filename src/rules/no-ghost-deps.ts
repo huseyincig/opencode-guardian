@@ -1498,6 +1498,14 @@ export const noGhostDepsRule: GuardRule = {
       const ext = extensionOf(targetFile);
       const dir = targetDirectory(targetFile, context.directory);
       if (!dir) return;
+      if (targetFile) {
+        const relNorm = path
+          .relative(context.directory, path.resolve(context.directory, targetFile))
+          .replace(/\\/g, "/");
+        if (relNorm === ".tmp" || relNorm.startsWith(".tmp/") || relNorm.includes("/.tmp/")) {
+          return;
+        }
+      }
 
       if ([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"].includes(ext) || !ext) {
         const declared = loadNodeDependencies(dir, false, context.directory);

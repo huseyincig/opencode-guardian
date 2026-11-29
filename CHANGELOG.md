@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.18.8 — 2026-11-29
+
+### Fixed
+- **Architectural False-Positive Redesign (Whole-Prompt `research-only` Contract, 3-Class `task/completion-gate` Lifecycle, `.tmp/` & Synthetic Test Boundaries):**
+  - **Whole-Instruction `research-only` Contract (`src/task-constraints.ts`, `src/locale-intents.ts`):**
+    - Replaced brittle single-clause negative-lookahead matching with a whole-instruction consistency model so scoped guardrails (`No changes outside declared scope`, `No edits beyond ...`, `No changes except ...`) inside coding tasks with explicit write imperatives (`RED→GREEN`, `New src/...`, `implement`, `fix`) are recognized as scoped-write tasks instead of falsely blocking `hi-coder` as `research-only` (while genuine read-only prompts continue blocking all mutations).
+    - Excluded slash-delimited command prohibition lists (`No dev:sync/reload/restart/commit/push/stash`) from falsely enabling `iterativeReview: true`.
+  - **3-Class `task/completion-gate` Failure Lifecycle (`src/rules/task-completion.ts`):**
+    - **Verification failures (`test`/`build`/`typecheck`/`lint`/`audit`):** Strictly require a subsequent passing verification of the same kind, compared on the core verification stage & target-file superset (stripping `| grep`/`| tail`/`; echo` filters and preceding heredoc prep) so TDD `RED → GREEN` cycles resolve cleanly while unrelated test passes or genuinely failing checks continue blocking.
+    - **File-mutation failures:** Resolved cleanly when a compound shell write+test command (`cat >> test.mjs <<'EOF'...\nnode --test test.mjs`) fails at the test stage and the sibling verification subsequently passes.
+    - **Non-verification `generic` failures:** Treat intermediate recovered tool errors (later same-tool success or subsequent passing verification) and transparently disclosed `NOT_VERIFIABLE` harness statuses as recovered rather than eternal blockers, while continuing to block terminal unrecovered failures.
+  - **`.tmp/` Scratch & Synthetic Test Fixture Boundaries (`src/rules/no-ghost-deps.ts`, `src/rules/no-secrets.ts`):**
+    - Skipped ephemeral `.tmp/` scratch files in `manifest/no-ghost-deps` (all project files remain strictly audited).
+    - Exempted obvious synthetic placeholder tokens inside explicit test files (`tests/`, `*.test.*`, `*.spec.*`) when carrying BOTH an explicit synthetic marker (`SECRET`/`FAKE`/`DUMMY`/`MOCK` etc.) and sequential/repeated low-entropy filler (`123456`/`000000`/`aaaaaa`), while keeping real/high-entropy tokens in tests and all credentials in `src/` strictly blocked.
+- **Verification:**
+  - Added TDD & negative-security suite `tests/architectural-fp-closure.test.mjs`: **993 / 993** tests passing across 26 test files (`83` suites), **0** Oxlint warnings/errors across 78 files, strict TypeScript clean, **21 / 21** sandbox scenarios, **10 / 10** live OpenCode `v2.4.1` + Bun `1.4.4` acceptance checks, and full-day live replay across 21 historical `opencode.db` remediations clearing 18/21 false positives while preserving genuine security/evasion catches.
+
 ## 0.18.7 — 2026-11-29
 
 ### Fixed

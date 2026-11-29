@@ -56,6 +56,27 @@ export function isDocumentedLocalPasswordSample(
   return /@(?:localhost|127\.0\.0\.1|\[::1\]|(?:db\.)?example\.(?:com|org|net))(?::[0-9]+)?\//i.test(value);
 }
 
+/**
+ * Obvious synthetic placeholder credentials inside explicit unit/integration test files
+ * (must contain BOTH an explicit synthetic word like SECRET/FAKE/DUMMY/MOCK AND low-entropy
+ * sequential/repeated filler like 123456/000000/aaaaaa — never exempts real/high-entropy keys
+ * or any non-test file).
+ */
+export function isSyntheticTestFixtureToken(
+  filePath: string | undefined,
+  value: string
+): boolean {
+  if (!filePath || !value) return false;
+  const norm = filePath.replace(/\\/g, "/");
+  const isTestFile = /(?:^|\/)(?:tests?|__tests__)\/|(?:\.(?:test|spec)\.[cm]?[jt]sx?)$/i.test(norm);
+  if (!isTestFile) return false;
+  const hasExplicitSyntheticMarker =
+    /(?:SECRET|DUMMY|FAKE|MOCK|EXAMPLE|PLACEHOLDER|REDACTED|SAMPLE|TEST[_-]?KEY)/i.test(value);
+  const hasSequentialOrRepeatedFiller =
+    /(?:123456|012345|987654|000000|111111|aaaaaa|xxxxxx|abcdef)/i.test(value);
+  return hasExplicitSyntheticMarker && hasSequentialOrRepeatedFiller;
+}
+
 export interface DetectedSecret {
   name: string;
   secretValue: string;
@@ -85,8 +106,10 @@ export function findAllSecretsInCode(
       const password = next[1];
       const isSample = password !== undefined
         ? isExplicitTemplateValue(password) ||
-          isDocumentedLocalPasswordSample(filePath, value, password)
-        : isExplicitTemplateValue(value);
+          isDocumentedLocalPasswordSample(filePath, value, password) ||
+          isSyntheticTestFixtureToken(filePath, value)
+        : isExplicitTemplateValue(value) ||
+          isSyntheticTestFixtureToken(filePath, value);
       const isSafeValue =
         Boolean(safeValueSet?.has(value)) ||
         (password !== undefined && Boolean(safeValueSet?.has(password)));

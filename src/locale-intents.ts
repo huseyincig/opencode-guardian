@@ -470,7 +470,7 @@ export function classifyAgentReport(input: string): {
 
 // Task Contract extraction helpers
 const OPERATIONAL_RESTART_PRE = "(?:service|server|daemon|process|container|app|opencode|system|systemd|docker|pm2|nginx|redis|postgres|mysql|dev|host|worker)";
-const NON_OPERATIONAL_RESTART = `(?<!\\b${OPERATIONAL_RESTART_PRE}\\s+)restart(?!\\s+(?:the\\s+)?${OPERATIONAL_RESTART_PRE}\\b)`;
+const NON_OPERATIONAL_RESTART = `(?<!\\b${OPERATIONAL_RESTART_PRE}\\s+)(?<!/)restart(?!/)(?!\\s+(?:the\\s+)?${OPERATIONAL_RESTART_PRE}\\b)`;
 const UNTIL_LOOP_CLAUSE =
   "\\buntil\\s+(?:there\\s+(?:are|is)\\s+)?(?:(?:no|zero|0)\\s+(?:(?:more|new|further|remaining)\\s+)?(?:issues?|errors?|bugs?|defects?|findings?|failures?|warnings?|problems?)|all\\s+(?:issues?|errors?|bugs?|defects?|findings?|tests?)|every\\s+(?:issue|error|bug|defect|finding)|(?:everything|it|the\\s+(?:build|suite|code|repo))\\s+(?:is\\s+)?(?:clean|green|passing|fixed|resolved)|(?:clean|green|passing|pass(?:es)?|fixed|resolved|done))\\b";
 const ITERATION = new RegExp(

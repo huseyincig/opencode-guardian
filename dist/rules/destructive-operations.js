@@ -1,4 +1,4 @@
-import { gitCleanInvocation, isDestructiveCommand, isOpaqueShellExecution, isSafeEphemeralScratchRemoval, isSimpleFileRemoval } from "../evidence.js";
+import { gitCleanInvocation, isDestructiveCommand, isOpaqueShellExecution, isSafeEphemeralScratchRemoval, isSafeScratchCleanupCommand, isSimpleFileRemoval, splitTopLevelShellSegments } from "../evidence.js";
 import { activeBacktickSubstitutions, activeCommandSubstitutions, hasFindDeletion, literalShellScripts, literalWindowsShellScripts, splitShellStages, stripShellWrappersAndPath, } from "../shell-risk.js";
 import { authorizationText, latestHumanInstruction } from "../task-constraints.js";
 import { extractToolCommand } from "../tool-input.js";
@@ -508,11 +508,55 @@ export const destructiveOperationsRule = {
                     continue;
                 const stages = splitShellStages(command).flat();
                 const destructiveStages = stages.filter((stage) => isDestructiveCommand(stage) || isSimpleFileRemoval(stage));
-                if (!destructive &&
-                    !opaque &&
-                    simpleRemoval &&
-                    destructiveStages.length > 0 &&
-                    destructiveStages.every((stage) => isSafeEphemeralScratchRemoval(stage))) {
+                const topSegments = splitTopLevelShellSegments(command);
+                const localVars = new Map();
+                let allTopDestructiveSafe = false;
+                let sawTopDestructive = false;
+                let prevSep = undefined;
+                for (const seg of topSegments) {
+                    const text = seg.text.trim();
+                    const nextSep = seg.followedBy;
+                    const isUnconditional = (prevSep === undefined || prevSep === ";" || prevSep === "\n") &&
+                        (nextSep === undefined || nextSep === ";" || nextSep === "\n");
+                    prevSep = nextSep;
+                    if (!text)
+                        continue;
+                    // ALWAYS check destructive/file-removal behavior BEFORE any variable tracking
+                    // so `X="$(rm -rf /etc)"` or `unset $(rm -rf /etc)` can never be skipped.
+                    if (isDestructiveCommand(text) || isSimpleFileRemoval(text)) {
+                        const isSafe = isSafeEphemeralScratchRemoval(text) ||
+                            isSafeScratchCleanupCommand(text, localVars);
+                        if (!sawTopDestructive) {
+                            sawTopDestructive = true;
+                            allTopDestructiveSafe = isSafe;
+                        }
+                        else {
+                            allTopDestructiveSafe = allTopDestructiveSafe && isSafe;
+                        }
+                        if (!isSafe)
+                            break;
+                        continue;
+                    }
+                    // Strict unconditional single-variable literal assignment (`C=/tmp/opencode/chk` or `S=.tmp/a`).
+                    const assign = /^([A-Za-z_]\w*)=(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s;&|\r\n]*))$/.exec(text);
+                    if (assign?.[1]) {
+                        const val = assign[2] ?? assign[3] ?? assign[4] ?? "";
+                        if (isUnconditional && val && !/[\s$'"`\\*?[\]{}~]/.test(val)) {
+                            localVars.set(assign[1], val);
+                        }
+                        else {
+                            // Conditional, subshell, pipeline, or non-literal assignment invalidates tracking.
+                            localVars.delete(assign[1]);
+                        }
+                        continue;
+                    }
+                    // Any unrecognized variable mutation (`declare`, `typeset`, `local`, `export`, `unset`,
+                    // `read`, `printf -v`, `eval`, `+=`, multi-assignment) invalidates tracked variables fail-closed.
+                    if (/\b(?:declare|typeset|local|export|unset|read|eval|source)\b|\bprintf\s+-v\b|[A-Za-z_]\w*\+?=/.test(text)) {
+                        localVars.clear();
+                    }
+                }
+                if (!opaque && sawTopDestructive && allTopDestructiveSafe) {
                     continue;
                 }
                 const allStagesAuthorized = (destructive || simpleRemoval) &&

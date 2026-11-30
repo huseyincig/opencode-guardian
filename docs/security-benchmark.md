@@ -1,6 +1,6 @@
 # Security Benchmark & Synthetic Preflight Test Suite
 
-Documentation for OpenCode Guardian **v0.18.8**.
+Documentation for OpenCode Guardian **v0.19.0**.
 
 Guardian includes a curated suite of synthetic benchmark tests that evaluate preflight shell-risk detection logic without executing destructive commands or mutating files.
 
@@ -28,10 +28,10 @@ The frozen 17-case benchmark suite in [`tests/preflight.test.mjs`](../tests/pref
   - [`tests/runtime-v2-lifecycle.test.mjs`](../tests/runtime-v2-lifecycle.test.mjs): Covers Error/cause/metadata redaction, serialization callbacks, reserved JSON keys, V2 session/prompt cancellation, `shell.hook("create.before")`, `StreamLoopWatcher`, `session.fork`/subagent isolation, and multi-stage `splitShellStages` preflight.
   - [`tests/secrets-and-redaction.test.mjs`](../tests/secrets-and-redaction.test.mjs): Covers production dependency policy, multi-layer secret output redaction, and consistent credential-format handling.
   - [`tests/rules-completion-and-evidence.test.mjs`](../tests/rules-completion-and-evidence.test.mjs): Covers source placeholder preflight, bounded before/after observations (including symlink escapes and absent hooks), and aborted/interrupted tool classification.
-  - [`sandbox/comprehensive-test.mjs`](../sandbox/comprehensive-test.mjs): Evaluates 18 end-to-end agent failure and recovery scenarios across all 14 rules.
+  - [`sandbox/comprehensive-test.mjs`](../sandbox/comprehensive-test.mjs): Evaluates 21 end-to-end agent failure and recovery scenarios across all 13 rules.
 
 ## Extended Preflight Regressions
 
 The 17-case frozen benchmark above is a limited synthetic corpus, not universal shell protection. Extended cases in [`tests/preflight.test.mjs`](../tests/preflight.test.mjs) cover privileged MCP shell execution and structured `process_start` inputs, including literal Windows CMD/PowerShell deletion forms. Strict preflight remains opt-in and does not replace host permissions or OS sandboxing.
 
-The v0.18.8 pure OpenCode V2 engine additions and low-I/O telemetry architecture are described in [discipline coverage](discipline-coverage.md). The 28-case discipline corpus and the frozen 17-case shell benchmark measure separate synthetic case sets; neither establishes real-world detection accuracy.
+The v0.19.0 pure OpenCode V2 engine additions and low-I/O telemetry architecture are described in [discipline coverage](discipline-coverage.md). The 26-case discipline corpus and the frozen 17-case shell benchmark measure separate synthetic case sets; neither establishes real-world detection accuracy.

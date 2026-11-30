@@ -17,6 +17,18 @@ export declare function isSimpleFileRemoval(command: string, depth?: number): bo
  * (no sudo, no -r/-R/--recursive, no globs, no `..`, no substitutions/redirections).
  */
 export declare function isSafeEphemeralScratchRemoval(command: string): boolean;
+/**
+ * True for concrete `rm` / `rm -rf` cleanup of named ephemeral scratch paths strictly inside
+ * `.tmp/<subpath>` or `/tmp/opencode/<subpath>` (no sudo, no globs, no quotes/backslashes/whitespace,
+ * no `..`, no bare `.tmp/` or `/tmp/opencode/`).
+ * Optionally resolves simple literal variable references (e.g. `S=.tmp/hi-scratch/aud; rm -rf $S`)
+ * captured from earlier unconditional stages of the same command.
+ */
+export declare function isSafeScratchCleanupCommand(command: string, localVars?: ReadonlyMap<string, string>): boolean;
+export declare function splitTopLevelShellSegments(command: string): Array<{
+    text: string;
+    followedBy?: string;
+}>;
 export declare function extractMutatedFilePaths(part: MessagePart): string[];
 export declare function extractMutatedFilePath(part: MessagePart): string | undefined;
 export declare function calculateProductFingerprint(directory?: string, files?: Iterable<string>): string;
@@ -28,7 +40,7 @@ export interface VerificationSnapshot {
     incomplete?: boolean | undefined;
 }
 /**
- * Shared snapshot freshness check used by task-policy, remediation verification,
+ * Shared snapshot freshness check used by remediation verification
  * and unverified-claims so disk tampering after verification is detected uniformly.
  */
 export declare function isVerificationSnapshotCurrent(record: EvidenceRecord | undefined, evidence: TurnEvidence | undefined, directory?: string): boolean;

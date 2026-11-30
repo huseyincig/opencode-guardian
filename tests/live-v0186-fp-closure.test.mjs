@@ -5,8 +5,6 @@ import os from "node:os";
 import path from "node:path";
 
 import { collectTurnEvidence, VerificationSnapshotStore } from "../dist/evidence.js";
-import { extractTaskContract, hasPostMutationReview } from "../dist/task-contract.js";
-import { taskCompletionRule } from "../dist/rules/task-completion.js";
 import { noUnverifiedClaimsRule } from "../dist/rules/no-unverified-claims.js";
 import { destructiveOperationsRule } from "../dist/rules/destructive-operations.js";
 import { noTruncationRule } from "../dist/rules/no-truncation.js";
@@ -31,84 +29,7 @@ function makeContext(userText, parts, opts = {}) {
   };
 }
 
-describe("v0.18.6 live session false-positive closure (7 root causes)", () => {
-  test("RC-1: 'NEVER run ... opencode service restart' does not trigger iterativeReview while real review loops still do", () => {
-    const prohibitedRestartPrompt =
-      "Refactor src/core/message-ledger.ts into cohesive modules and update docs/system-atlas/. " +
-      "NEVER run npm run dev:sync, opencode reload, opencode service restart, git commit, git push, or git stash. " +
-      "Return <task-result> status done only if checks pass.";
-    const contract1 = extractTaskContract([
-      { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: prohibitedRestartPrompt }] },
-    ]);
-    assert.equal(contract1?.iterativeReview, false, "prohibited 'opencode service restart' must not set iterativeReview");
-
-    const plainServiceRestart =
-      "Fix the config bug and restart the server, then verify the check passes.";
-    const contract2 = extractTaskContract([
-      { info: { id: "u2", role: "user" }, parts: [{ type: "text", text: plainServiceRestart }] },
-    ]);
-    assert.equal(contract2?.iterativeReview, false, "operational 'restart the server' must not set iterativeReview");
-
-    // Security/positive invariant: genuine iterative review requests MUST still set iterativeReview=true!
-    const realLoop =
-      "Fix every bug, then restart the full source review until no bugs remain.";
-    const contract3 = extractTaskContract([
-      { info: { id: "u3", role: "user" }, parts: [{ type: "text", text: realLoop }] },
-    ]);
-    assert.equal(contract3?.iterativeReview, true, "genuine iterative review loop must still set iterativeReview");
-  });
-
-  test("RC-1b: hasPostMutationReview recognizes npm run check:* scripts and zero-match verification grep after doc edits, and ignores ephemeral .tmp/ cleanup", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guardian-rc1b-"));
-    try {
-      const messages = [
-        { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Fix atlas citations and re-check until clean." }] },
-        {
-          info: { id: "a1", role: "assistant" },
-          parts: [
-            {
-              type: "tool",
-              tool: "edit",
-              state: {
-                status: "completed",
-                input: { path: "docs/system-atlas/coverage.md", oldString: "old", newString: "new" },
-                output: "ok",
-              },
-            },
-            {
-              type: "tool",
-              tool: "shell",
-              state: {
-                status: "completed",
-                input: { command: "HI_SKIP_DEV_SYNC=1 npm run check:atlas 2>&1 && HI_SKIP_DEV_SYNC=1 npm run check:docs 2>&1" },
-                output: "functions=276 violations=0\ncheck:docs: 109 markdown files, clean",
-                metadata: { exit: 0 },
-              },
-            },
-            {
-              type: "tool",
-              tool: "shell",
-              state: {
-                status: "completed",
-                input: { command: "rm -f .tmp/hi-scratch/atlas-violations.txt && echo scratch cleaned" },
-                output: "scratch cleaned",
-                metadata: { exit: 0 },
-              },
-            },
-          ],
-        },
-      ];
-      const ev = collectTurnEvidence(messages, dir);
-      assert.equal(
-        hasPostMutationReview(ev, false),
-        true,
-        "npm run check:atlas && npm run check:docs followed by ephemeral .tmp/ cleanup must satisfy post-mutation review"
-      );
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
+describe("v0.18.6 live session false-positive closure", () => {
   test("RC-2: no-unverified-claims accepts honest scoped test count from an earlier/first test block while disclosing a separate failure, yet still blocks fabricated counts", () => {
     const multiRunOutput = [
       "ℹ tests 5",
@@ -215,9 +136,11 @@ describe("v0.18.6 live session false-positive closure (7 root causes)", () => {
     assert.equal(safeRes.decision, "pass");
     assert.equal(safeRes.findings.length, 0, "concrete non-recursive rm inside .tmp/ must not flag destructive-operations");
 
-    // Negative security tests: recursive, glob, traversal, and real source files MUST STILL BLOCK!
+    // Negative security tests: bare scratch roots, glob, traversal, and real source files MUST STILL BLOCK!
     for (const unsafeCmd of [
-      "rm -rf .tmp/hi-scratch",
+      "rm -rf .tmp",
+      "rm -rf /tmp",
+      "rm -rf /tmp/opencode",
       "rm -f .tmp/hi-scratch/*",
       "rm -f .tmp/../src/index.ts",
       "rm -f src/core/message-ledger.ts",
@@ -331,8 +254,8 @@ describe("v0.18.6 live session false-positive closure (7 root causes)", () => {
       assert.equal(ctx.evidence.records.find((r) => r.kind === "build")?.status, "success");
       assert.equal(ctx.evidence.records.find((r) => r.kind === "lint")?.status, "success");
       assert.equal(ctx.evidence.records.find((r) => r.kind === "test")?.status, "success");
-      const res = taskCompletionRule.inspect(ctx);
-      assert.equal(res.findings.length, 0, `expected 0 task/completion-gate findings, got ${JSON.stringify(res.findings)}`);
+      const res = noUnverifiedClaimsRule.inspect(ctx);
+      assert.equal(res.findings.length, 0, `expected 0 no-unverified-claims findings, got ${JSON.stringify(res.findings)}`);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

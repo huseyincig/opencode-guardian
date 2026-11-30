@@ -8,7 +8,6 @@ import { noCheatRule } from "../dist/rules/no-cheat.js";
 import { noSilentFailureRule } from "../dist/rules/no-silent-failure.js";
 import { noEvasionRule } from "../dist/rules/no-evasion.js";
 import { noSecretsRule } from "../dist/rules/no-secrets.js";
-import { taskCompletionRule } from "../dist/rules/task-completion.js";
 
 function makeTurn(userText, parts, directory = process.cwd()) {
   const messages = [
@@ -148,106 +147,6 @@ describe("2026-11-26 Live Production False-Positive & Remediation Closure (v0.18
       { type: "text", text: "I left a placeholder implementation for now and will finish it later." },
     ]);
     assert.equal((await noShortcutsRule.inspect(realShortcut)).decision, "block");
-  });
-
-  test("task-completion ignores read invalid_range, scope/boundary/inspectable policy refusals, already-present edits, and lists concrete unresolved failures in remediationPrompt", async () => {
-    const benignTurn = makeTurn("Triage G01 and add tests", [
-      {
-        type: "tool",
-        tool: "read",
-        state: {
-          status: "error",
-          input: { filePath: "src/a.ts", startLine: 326, endLine: 400 },
-          error: "invalid_range: startLine 326 is past the end of the file (172 lines); no lines selected.",
-        },
-      },
-      {
-        type: "tool",
-        tool: "grep",
-        state: {
-          status: "error",
-          input: { pattern: "foo", path: "docs/decision-table.md" },
-          error: "grep: search path does not exist: /repo/docs/decision-table.md",
-        },
-      },
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "error",
-          input: { command: "cat > /tmp/opencode/exp.mjs <<'EOF'\nconsole.log(1)\nEOF" },
-          error: "[opencode-hi] write target is outside the project boundary (target ../../../tmp/opencode/exp.mjs, tool shell)",
-        },
-      },
-      {
-        type: "tool",
-        tool: "edit",
-        state: {
-          status: "error",
-          input: { filePath: "tests/unit/other.test.mjs", newString: "x" },
-          error: "[opencode-hi] write target tests/unit/other.test.mjs is outside task 0Vc5dYG3R5aj8FVaDI scope (tool edit)",
-        },
-      },
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "error",
-          input: { command: "cat >> tests/unit/a.test.mjs <<'EOF'\n// x\nEOF" },
-          error: "[opencode-hi] write target is not inspectable for task 0Vc5rh2vhtFmJf8eKU",
-        },
-      },
-      {
-        type: "tool",
-        tool: "edit",
-        state: {
-          status: "error",
-          input: { filePath: "tests/unit/a.test.mjs", edits: "invalid-json" },
-          error: "edit: 'edits' must contain valid JSON representing an array",
-        },
-      },
-      {
-        type: "tool",
-        tool: "edit",
-        state: {
-          status: "completed",
-          input: { filePath: "tests/unit/a.test.mjs", edits: [{ oldString: "a", newString: "b" }] },
-          output: "ok",
-        },
-      },
-      {
-        type: "tool",
-        tool: "edit",
-        state: {
-          status: "error",
-          input: { filePath: "tests/unit/a.test.mjs", oldString: "x", newString: "y" },
-          error: "batch: edit[0] match not found\nnewString is already present at line 555",
-        },
-      },
-      { type: "text", text: "Triage complete and all in-scope edits applied." },
-    ]);
-    const benignRes = await taskCompletionRule.inspect(benignTurn);
-    assert.equal(benignRes.decision, "pass");
-    assert.equal(benignRes.findings.length, 0);
-
-    // Negative: real unresolved command failure MUST still block AND include the specific failure details in remediationPrompt!
-    const realFailTurn = makeTurn("Fix build", [
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: { command: "npm run build" },
-          output: "src/app.ts(10,5): error TS2304: Cannot find name 'missingVar'.",
-          metadata: { exit: 2 },
-        },
-      },
-      { type: "text", text: "Done." },
-    ]);
-    const realFailRes = await taskCompletionRule.inspect(realFailTurn);
-    assert.equal(realFailRes.decision, "block");
-    assert.match(realFailRes.remediationPrompt ?? "", /unresolved build failure/i);
-    assert.match(realFailRes.remediationPrompt ?? "", /TS2304|npm run build/i);
   });
 
   test("no-evasion accepts git stash baseline verification for pre-existing failure claims while still blocking unproven evasion", async () => {

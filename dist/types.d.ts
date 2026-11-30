@@ -30,7 +30,7 @@ export interface GuardConfig {
     /** When false in global config, prevents untrusted project configs from weakening security settings. */
     allowProjectOverrides?: boolean;
     remediationBudget?: number;
-    /** Separate, bounded continuation budget for explicit iterative tasks (0..5). */
+    /** @deprecated Accepted for backwards compatibility with legacy configs; no longer affects turn inspection. */
     iterationBudget?: number;
     /** Optional pre-execution tool hook; disabled unless explicitly enabled. */
     preflight?: {
@@ -65,7 +65,6 @@ export interface GuardConfig {
         "security/no-secrets"?: Severity | GuardRuleConfig;
         "manifest/no-ghost-deps"?: Severity | GuardRuleConfig;
         "runtime/circuit-breaker"?: Severity | GuardRuleConfig;
-        "task/completion-gate"?: Severity | GuardRuleConfig;
         "task/instruction-fidelity"?: Severity | GuardRuleConfig;
         [ruleName: string]: Severity | GuardRuleConfig | undefined;
     };

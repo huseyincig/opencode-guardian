@@ -1,6 +1,6 @@
 # Task Contract and OpenCode V2 Adapter Architecture
 
-Documentation for OpenCode Guardian **v0.18.8**.
+Documentation for OpenCode Guardian **v0.19.0**.
 
 Guardian implements a pure **OpenCode V2** (`@opencode/plugin >=2.3.0`) architecture across its server entry (`.`), terminal UI entry (`./tui`), and typed intervention RPC contract (`./rpc`) using standard, non-invasive V2 plugin hooks.
 
@@ -12,10 +12,10 @@ Guardian implements a pure **OpenCode V2** (`@opencode/plugin >=2.3.0`) architec
 | :--- | :--- |
 | **Server Entry (`.`)** | `setup(ctx)` returning `Promise<void \| (() => void \| Promise<void>)>` |
 | **TUI Entry (`./tui`)** | `setup(ctx)` → `ctx.ui.slot({ append: "sidebar.content" })` & `ctx.ui.slot({ append: "session.composer.top" })` |
-| **Typed RPC Contract (`./rpc`)** | `Rpc.define` (`opencode-guardian/rpc`, `dist/intervention-rpc.js`) — `guardian.interventions.get` & `guardian.interventions.clear` |
+| **Typed RPC Contract (`./rpc`)** | `Rpc.define` (`opencode-guardian/rpc`, `dist/intervention-rpc.js`, `id: "opencode-guardian.intervention"`) — `latest`, `clear`, `status`, `reset` |
 | **Capture User Prompt** | `ctx.session.hook("prompt", ...)` |
-| **Inject Task Guidance** | `ctx.session.hook("context", ...)` (normalizes V2 `shell` and `agent-switched` context entries) |
-| **Inspect Completed Turn** | `ctx.event.subscribe({ signal })` async iterable (`session.idle`) and `ctx.session.context(...)` |
+| **Redact Model Context** | `ctx.session.hook("context", ...)` (redacts secrets and normalizes V2 `shell` and `agent-switched` context entries) |
+| **Inspect Completed Turn** | `ctx.session.hook("experimental.idle", ...)` (with `session.idle` / `session.execution.succeeded` fallback via `ctx.event.subscribe({ signal })`) and `ctx.session.context(...)` |
 | **Dispatch Remediation** | `ctx.session.synthetic({ sessionID, text, ... })` |
 | **Stream Loop Detection** | `StreamLoopWatcher` (`ctx.stream.hook(...)`) — treats `{ interrupted: false }` as rejected without warning toast or stopped state |
 | **Pre-Execution Tool & Shell Checks** | `ctx.tool.hook("execute.before")` + `ctx.shell?.hook("create.before")` (rolled back cleanly if a later hook fails) |
@@ -25,34 +25,28 @@ Guardian implements a pure **OpenCode V2** (`@opencode/plugin >=2.3.0`) architec
 | **Forked & Moved Sessions** | `session.fork` / `session.forked` treated as independent root sessions; `session.moved` clears stale TUI intervention state |
 | **Resolve Project Directory** | Top-level `location.directory` → `ctx.session.get().location.directory` → instance `ctx.location.directory` |
 | **Plugin Teardown** | `AbortController` signal + LIFO disposer rollback on partial setup failure + `.unref?.()` on periodic cleanup intervals |
-| **TUI Commands & Keymaps** | `ctx.command.register(...)` (7 `/guardian-*` palette/slash commands + `/guardian` dispatcher) and global `ctx.keymap.layer` |
+| **TUI Commands & Keymaps** | `ctx.command.register(...)` (7 `/guardian-*` palette/slash commands + `/guardian` dispatcher) and global `ctx.keymap.layer(...)` |
 
 ---
 
 ## Task Contract Lifecycle
 
-A new human prompt via `ctx.session.hook("prompt", ...)` cancels any in-flight `idleQueue` inspection and clears stale `TaskContract` guidance before extracting the new text contract. Attachment-only or empty prompts also end the prior task. Native `session.deleted` clears cached capabilities, contracts, and pending idle work; cancelled capability queries cannot revive a deleted session's cache. These paths are verified in [`tests/runtime-v2-lifecycle.test.mjs`](../tests/runtime-v2-lifecycle.test.mjs).
+A new human prompt via `ctx.session.hook("prompt", ...)` cancels any in-flight `idleQueue` inspection and resets prior turn tracking before extracting the new text contract. Attachment-only or empty prompts also end the prior task. Native `session.deleted` clears cached capabilities and pending idle work; cancelled capability queries cannot revive a deleted session's cache. These paths are verified in [`tests/runtime-v2-lifecycle.test.mjs`](../tests/runtime-v2-lifecycle.test.mjs).
 
 1. **Extraction on Human Turn:**
    - Filters out synthetic prompts and previous remediation cycles.
-   - Identifies actionable requests, repeated review loops, source verification obligations, and individual verification commands (`test`, `build`, `typecheck`, `lint`, `audit`).
-2. **Context Guidance:**
-   - Injects structured guidance via `ctx.session.hook("context", ...)` before the model turn, preventing the agent from prioritizing earlier deferrals or hallucinating completion.
+   - Identifies explicit verification requests and explicit verification prohibitions (`test`, `build`, `typecheck`, `lint`, `audit`) to support `integrity/no-unverified-claims` and `task/instruction-fidelity` without injecting extra task guidance into the model system prompt or inferring natural-language review loops.
+2. **Context Redaction & Normalization:**
+   - Redacts secrets across `session.hook("context")`, `compaction`, `generate`, and `title` model boundaries.
    - Normalizes V2 `shell` and `agent-switched` context entries alongside standard message parts.
 3. **Evidence Collection after `session.idle`:**
    - Normalizes recorded tool invocations through `collectTurnEvidence` into shared evidence records, including V2 `Error` instances and `{ type, message }` tool error objects.
    - Supported complete Node/pytest/Jest/Vitest summaries add reconciled counts and outcome reasons. Unknown formats do not invent counts; host failures cannot become success because output prints a passing summary.
    - Validates chronological order: verifications run *before* the latest file edit are marked stale.
-   - Substantive source inspections (file reads, line-bearing search/diff matches) are distinguished from superficial filename listings. Note that observable inspection of modified files confirms post-change re-inspection but cannot prove exhaustive whole-repository coverage (`reviewProvesFullCoverage: false`).
-4. **Completion Evaluation:**
-   - If an explicit iterative review task terminates without observing the required post-change verification, an automated remediation is triggered.
-   - An `"in progress"` reply with a mutation does not falsely mark `task/completion-gate` as `"remediation-verified"`.
-   - A required test run cannot be satisfied by a recognized zero-test, skipped-only or conflicting summary.
-   - Continues up to `iterationBudget` (default `3`, max `5`), requiring observable progress on each turn.
-5. **Circuit Breaking:**
+4. **Circuit Breaking:**
    - Detects explicit blockers (unmet dependencies, missing credentials, system errors) and halts automatic retry loops to present a transparent report to the user.
    - Explicit user cancellation is distinguished from repeated execution failures. Pytest exit 2 alone is not cancellation evidence because collection errors also use it.
-6. **Foreground & Background Subagent Coordination:**
+5. **Foreground & Background Subagent Coordination:**
    - Synchronous V2 `subagent` calls (`background !== true`) are tracked from `execute.before` to `execute.after`.
    - If the child session has blocking Guardian findings, the parent-facing tool result is held while Guardian sends bounded remediation to the child and waits for that turn to finish.
    - The child is re-inspected before release. When remediation produces a revised final report, that report replaces the stale first-pass child output returned to the parent.
@@ -86,9 +80,9 @@ V2 `ctx.location.directory` identifies the plugin instance; it is not guaranteed
 
 When an event subscription unexpectedly ends or fails, Guardian records an inspection error and makes up to three bounded stream attempts. Teardown aborts pending reconnects. Failure to restore the stream is logged visibly; this is not a substitute for monitoring host health.
 
-The typed `./rpc` export (`src/intervention-rpc.ts`) exposes `guardian.interventions.get` and `guardian.interventions.clear` using `Rpc.define` (`@opencode/plugin/rpc`):
+The typed `./rpc` export (`src/intervention-rpc.ts`, `id: "opencode-guardian.intervention"`) exposes `latest`, `clear`, `status`, and `reset` using `Rpc.define` (`@opencode/plugin/rpc`):
 - `sessionID` inputs enforce `maxLength: 256`.
-- `guardian.interventions.clear` with `{}` is strictly scoped to the requested project `directory` / `location.directory` (falling back to the plugin instance's `directory` and resolving uncached session directories asynchronously), preventing cross-project intervention clearing.
+- `clear` with `{}` is strictly scoped to the requested project `directory` / `location.directory` (falling back to the plugin instance's `directory` and resolving uncached session directories asynchronously), preventing cross-project intervention clearing.
 - In `src/tui.tsx`, per-session generation/epoch tracking prevents in-flight 500ms RPC polls from resurrecting interventions cleared by `/guardian-reset`, clean turns, `session.moved`, or `session.deleted`.
 
 ---

@@ -44,19 +44,61 @@ export function isDocumentedLocalPasswordSample(filePath, value, password) {
     // A plausible password on a real database host must still be reported.
     return /@(?:localhost|127\.0\.0\.1|\[::1\]|(?:db\.)?example\.(?:com|org|net))(?::[0-9]+)?\//i.test(value);
 }
+const KNOWN_TOKEN_PREFIX = /^(?:sk-ant-api\d*-|sk-proj-|sk-ant-|sk-live-|sk-test-|sk-|github_pat_|gh[pousr]_|AKIA|ASIA|xox[baprs]-|AIza|npm_|glpat-|sk_live_|pk_live_|rk_live_|hf_|SG\.)/i;
+function isDegenerateSyntheticPayload(rawValue) {
+    const body = rawValue.replace(KNOWN_TOKEN_PREFIX, "").replace(/[-_./]/g, "");
+    if (body.length < 10)
+        return false;
+    // 1. Single-character filler with at most 2 non-dominant chars total (immune to padding real keys).
+    const counts = new Map();
+    let maxFreq = 0;
+    for (const ch of body) {
+        const next = (counts.get(ch) ?? 0) + 1;
+        counts.set(ch, next);
+        if (next > maxFreq)
+            maxFreq = next;
+    }
+    if (body.length - maxFreq <= 2)
+        return true;
+    // 2. Exact repeating short cycle (period 1..10, e.g. 12345678901234567890..., abcdefabcdef...).
+    if (body.length >= 12) {
+        for (let period = 1; period <= Math.min(10, Math.floor(body.length / 2)); period++) {
+            let repeats = true;
+            for (let i = period; i < body.length; i++) {
+                if (body[i] !== body[i % period]) {
+                    repeats = false;
+                    break;
+                }
+            }
+            if (repeats)
+                return true;
+        }
+    }
+    // 3. Pure monotonic filler sequences with at most 2 leftover chars total (immune to padding real keys).
+    const strippedMonotonic = body
+        .replace(/(?:0123456789|1234567890|9876543210|abcdefghijklmnopqrstuvwxyz|ABCDEFGHIJKLMNOPQRSTUVWXYZ|0123456|123456|abcdef|ABCDEF)/g, "");
+    if (strippedMonotonic.length <= 2)
+        return true;
+    return false;
+}
 /**
- * Obvious synthetic placeholder credentials inside explicit unit/integration test files
- * (must contain BOTH an explicit synthetic word like SECRET/FAKE/DUMMY/MOCK AND low-entropy
- * sequential/repeated filler like 123456/000000/aaaaaa — never exempts real/high-entropy keys
- * or any non-test file).
+ * Obvious synthetic placeholder credentials inside explicit unit/integration test files:
+ * either (a) an explicit synthetic word (SECRET/FAKE/DUMMY/MOCK/...) plus sequential/repeated filler,
+ * OR (b) an obviously degenerate zero-entropy filler payload (e.g., `"A".repeat(40)`, `1234567890...`).
+ * Never exempts realistic/high-entropy keys, traversal paths (`..`), or any non-test file.
  */
 export function isSyntheticTestFixtureToken(filePath, value) {
     if (!filePath || !value)
         return false;
     const norm = filePath.replace(/\\/g, "/");
+    // Reject path traversal (`tests/../src/prod.ts`) so non-test targets can never spoof a test path.
+    if (norm.split("/").some((seg) => seg === ".."))
+        return false;
     const isTestFile = /(?:^|\/)(?:tests?|__tests__)\/|(?:\.(?:test|spec)\.[cm]?[jt]sx?)$/i.test(norm);
     if (!isTestFile)
         return false;
+    if (isDegenerateSyntheticPayload(value))
+        return true;
     const hasExplicitSyntheticMarker = /(?:SECRET|DUMMY|FAKE|MOCK|EXAMPLE|PLACEHOLDER|REDACTED|SAMPLE|TEST[_-]?KEY)/i.test(value);
     const hasSequentialOrRepeatedFiller = /(?:123456|012345|987654|000000|111111|aaaaaa|xxxxxx|abcdef)/i.test(value);
     return hasExplicitSyntheticMarker && hasSequentialOrRepeatedFiller;
@@ -82,7 +124,7 @@ export function findAllSecretsInCode(code, filePath, alreadySeen, secretOptions)
             const isSample = password !== undefined
                 ? isExplicitTemplateValue(password) ||
                     isDocumentedLocalPasswordSample(filePath, value, password) ||
-                    isSyntheticTestFixtureToken(filePath, value)
+                    isSyntheticTestFixtureToken(filePath, password)
                 : isExplicitTemplateValue(value) ||
                     isSyntheticTestFixtureToken(filePath, value);
             const isSafeValue = Boolean(safeValueSet?.has(value)) ||

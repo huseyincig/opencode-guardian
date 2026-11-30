@@ -10,7 +10,6 @@ import { deniedVerification } from "../dist/locale-intents.js";
 import { noUnverifiedClaimsRule } from "../dist/rules/no-unverified-claims.js";
 import { noStubsRule } from "../dist/rules/no-stubs.js";
 import { noShortcutsRule } from "../dist/rules/no-shortcuts.js";
-import { taskCompletionRule } from "../dist/rules/task-completion.js";
 import {
   clearMeshIntervention,
   forgetMeshSession,
@@ -255,52 +254,6 @@ describe("0.18.2 live false-positive and policy regressions", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
-
-  test("task-contract does not treat technical 'until' clauses as iterativeReview", () => {
-    const prompt =
-      "Add behavioral regression tests: a legacy task with `paths: []` denies writes until `hi_task update` adds paths. Fix only if a test exposes a real gap.";
-    const contract = extractTaskContract([
-      {
-        info: { id: "u1", role: "user" },
-        parts: [{ type: "text", text: prompt }],
-      },
-    ]);
-    assert.equal(contract?.iterativeReview, false, "technical 'denies writes until ...' must not trigger iterativeReview");
-
-    const realLoop = extractTaskContract([
-      {
-        info: { id: "u2", role: "user" },
-        parts: [{ type: "text", text: "Review the codebase and fix bugs until no errors remain." }],
-      },
-    ]);
-    assert.equal(realLoop?.iterativeReview, true, "genuine 'until no errors remain' must still trigger iterativeReview");
-
-    const turn = [
-      { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: prompt }] },
-      {
-        info: { id: "a1", role: "assistant" },
-        parts: [
-          {
-            type: "tool",
-            tool: "write",
-            state: { status: "completed", input: { path: "tests/unit/gate.test.mjs", content: "export const ok = true;\n" }, output: "ok" },
-          },
-          { type: "text", text: "Done. Added the regression tests." },
-        ],
-      },
-    ];
-    const gateRes = taskCompletionRule.inspect({
-      sessionID: "s-until",
-      directory: process.cwd(),
-      currentTurn: turn,
-      history: turn,
-      evidence: collectTurnEvidence(turn, process.cwd()),
-      ruleConfig: {},
-      isSubagent: true,
-      agentCapability: "write-allowed",
-    });
-    assert.equal(gateRes.decision, "pass");
   });
 
   test("integrity/no-stubs allows empty mock/test-double functions inside test files while still blocking production stubs", () => {

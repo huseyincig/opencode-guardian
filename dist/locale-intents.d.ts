@@ -13,8 +13,6 @@ export type VerificationKind = "test" | "build" | "typecheck" | "lint" | "audit"
 export declare function sanitizeUserInstruction(text: string): string;
 export interface InternationalTaskSignals {
     locale: string;
-    iterativeReview: boolean;
-    requiresSourceReview: boolean;
     requiredVerifications: VerificationKind[];
     explicitAction: boolean;
     /** These are indicators, not a verified interpretation of arbitrary prose. */
@@ -49,10 +47,7 @@ export declare function sanitizeForProhibitions(text: string): string;
 export declare function deniedVerification(text: string, kind: VerificationKind): boolean;
 export interface AdvisoryTaskSignals {
     explicitAction: boolean;
-    iterativeReview: boolean;
-    requiresSourceReview: boolean;
     requiredVerifications: VerificationKind[];
-    negatedLoop: boolean;
     exploratory: boolean;
     signalLocale?: string;
 }

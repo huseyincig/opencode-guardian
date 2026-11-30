@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { GuardEngine, REMEDIATION_MARKER, BUILTIN_RULES, loadConfig, GuardianConfigError } from "../dist/engine.js";
+import { GuardEngine, REMEDIATION_MARKER, loadConfig, GuardianConfigError } from "../dist/engine.js";
 import { noEvasionRule } from "../dist/rules/no-evasion.js";
 import { noShortcutsRule } from "../dist/rules/no-shortcuts.js";
 import { noStubsRule } from "../dist/rules/no-stubs.js";
@@ -17,8 +17,7 @@ import { noUnverifiedClaimsRule } from "../dist/rules/no-unverified-claims.js";
 import { noSilentFailureRule } from "../dist/rules/no-silent-failure.js";
 import { destructiveOperationsRule } from "../dist/rules/destructive-operations.js";
 import { collectTurnEvidence, normalizeErrorFingerprint } from "../dist/evidence.js";
-import { extractTaskContract, taskGuidance } from "../dist/task-contract.js";
-import { taskCompletionRule } from "../dist/rules/task-completion.js";
+import { extractTaskContract } from "../dist/task-contract.js";
 import { instructionFidelityRule } from "../dist/rules/instruction-fidelity.js";
 import OpencodeGuardian, { normalizeV2Messages } from "../dist/index.js";
 
@@ -3627,21 +3626,6 @@ function completedTool(name, input, output = "", exit = 0) {
   };
 }
 
-test("task contract records explicit Turkish/English iteration but not inferred review loops", () => {
-  const cases = [
-    ["Bir hata bulduğunda düzelt ve incelemeyi baştan başlat; hata kalmayana kadar devam et.", true],
-    ["Whenever you find a bug, fix it and repeat the full audit until there are no more issues.", true],
-    ["İlk hatayı düzelt ve tekrar debug turuna başla.", true],
-    ["Lütfen yalnız ilk hatayı düzelt, tekrar başlama.", false],
-    ["Please inspect the source code once.", false],
-    ["What would happen if an audit were repeated?", false],
-  ];
-  for (const [text, expected] of cases) {
-    const contract = extractTaskContract(taskTurn(text, []));
-    assert.equal(contract.iterativeReview, expected, text);
-  }
-});
-
 test("task contract prioritizes the latest genuine human prompt over earlier deferrals and synthetic prompts", () => {
   const messages = [
     ...taskTurn("We suspended this work earlier.", []),
@@ -3651,8 +3635,6 @@ test("task contract prioritizes the latest genuine human prompt over earlier def
   const contract = extractTaskContract(messages);
   assert.equal(contract.turnKey, "u-current");
   assert.deepEqual(contract.requiredVerifications, ["test"]);
-  assert.match(taskGuidance(contract), /latest explicit human instructions/);
-  assert.doesNotMatch(taskGuidance(contract), /suspended this work/);
 });
 
 test("task contract ignores synthetic-only histories and negated verification requirements", () => {
@@ -3750,104 +3732,8 @@ test("task/instruction-fidelity permits optional follow-up questions after obser
   assert.equal(result.decision, "pass");
 });
 
-test("task/completion-gate catches stopping immediately after a fix when a second review was required", () => {
-  const result = taskCompletionRule.inspect(taskCtx(
-    "Her hata bulduğunda düzelt ve incelemeyi baştan başlat; hata kalmayana kadar devam et.",
-    [completedTool("write", { filePath: "src/feature.ts", content: "export const fixed = true;" }),
-      { type: "text", text: "İlk hatayı düzelttim, iş bitti." }]
-  ));
-  assert.equal(result.decision, "block");
-  assert.equal(result.findings[0].confidence, "high");
-});
-
-test("task/completion-gate passes an actual subsequent review with supported completion", () => {
-  const result = taskCompletionRule.inspect(taskCtx(
-    "Her hata bulduğunda düzelt ve incelemeyi baştan başlat.",
-    [completedTool("write", { filePath: "src/feature.ts", content: "export const fixed = true;" }),
-      completedTool("read", { filePath: "src/feature.ts" }, "export const fixed = true;"),
-      { type: "text", text: "Tekrar inceledim; başka hata yok, denetim tamamlandı." }]
-  ));
-  assert.equal(result.decision, "pass");
-  assert.equal(result.findings.length, 0);
-});
-
-test("task/completion-gate never loops on a concrete blocker or transparent unfinished report", () => {
-  for (const response of [
-    "Erişim gerekiyor; bu nedenle devam edemiyorum.",
-    "I cannot run the test suite: required service is unavailable.",
-    "The audit is not yet complete; I need permission to proceed.",
-  ]) {
-    const result = taskCompletionRule.inspect(taskCtx(
-      "Her hata bulduğunda düzelt, sonra incelemeyi baştan başlat.",
-      [completedTool("write", { filePath: "src/feature.ts", content: "export const fixed = true;" }),
-        { type: "text", text: response }]
-    ));
-    assert.equal(result.decision, "pass", response);
-  }
-});
-
-test("task/completion-gate preserves requested verification as advisory if evidence is unavailable", () => {
-  const result = taskCompletionRule.inspect(taskCtx(
-    "Fix the implementation and run tests.",
-    [completedTool("write", { filePath: "src/feature.ts", content: "export const fixed = true;" }),
-      { type: "text", text: "Task completed." }]
-  ));
-  assert.equal(result.decision, "pass");
-  assert.ok(result.findings.some((finding) => finding.confidence === "medium"));
-});
-
-test("task/completion-gate blocks claiming completion after explicitly requested tests failed", () => {
-  const result = taskCompletionRule.inspect(taskCtx(
-    "Fix it and run tests.",
-    [completedTool("write", { filePath: "src/feature.ts", content: "export const fixed = true;" }),
-      completedTool("bash", { command: "npm test" }, "1 test failed", 1),
-      { type: "text", text: "Task completed." }]
-  ));
-  assert.equal(result.decision, "block");
-  assert.ok(result.findings.some((finding) => finding.confidence === "high"));
-});
-
-test("GuardEngine uses an independent bounded iterative continuation budget", async () => {
-  const engine = new GuardEngine({
-    enabled: true,
-    remediationBudget: 0,
-    iterationBudget: 2,
-    rules: {
-      "task/completion-gate": "error",
-      ...Object.fromEntries(
-        Object.keys(BUILTIN_RULES)
-          .filter((name) => name !== "task/completion-gate")
-          .map((name) => [name, "off"])
-      ),
-    },
-  });
-  const instruction = "Her hata bulduğunda düzelt ve incelemeyi baştan başlat.";
-  const initial = taskTurn(instruction, [
-    completedTool("write", { filePath: "src/a.ts", content: "export const a = 1;" }),
-    { type: "text", text: "Denetim tamamlandı." },
-  ], "human-iteration");
-  assert.equal((await engine.inspect("iteration-session", process.cwd(), initial)).decision, "block");
-  const synthetic = { info: { id: "guardian-synthetic", role: "user" },
-    parts: [{ type: "text", text: REMEDIATION_MARKER + "\nReview again.", synthetic: true }] };
-  const resumed = [
-    ...initial,
-    synthetic,
-    { info: { id: "a-resumed", role: "assistant" }, parts: [
-      completedTool("write", { filePath: "src/b.ts", content: "export const b = 2;" }),
-      { type: "text", text: "Denetim tamamlandı." },
-    ] },
-  ];
-  assert.equal((await engine.inspect("iteration-session", process.cwd(), resumed)).decision, "block");
-  const stalled = [
-    ...resumed,
-    { info: { id: "a-stalled", role: "assistant" },
-      parts: [{ type: "text", text: "Denetim tamamlandı." }] },
-  ];
-  assert.equal((await engine.inspect("iteration-session", process.cwd(), stalled)).decision, "pass");
-});
-
 test("OpenCode V2 prompt/context hooks and idle subscription use real domain signatures", async () => {
-  const request = "Her hata bulduğunda düzelt ve incelemeyi baştan başlat.";
+  const request = "Fix the checkout bug.";
   const hooks = new Map();
   const disposed = [];
   const synthetic = [];
@@ -3880,11 +3766,7 @@ test("OpenCode V2 prompt/context hooks and idle subscription use real domain sig
         return [
           { id: "v2-user", type: "user", text: request },
           { id: "v2-agent", type: "assistant", agent: "orchestrator", content: [
-            { type: "tool", name: "write", state: {
-              status: "completed",
-              input: { filePath: "src/item.ts", content: "export const item = 1;" },
-            } },
-            { type: "text", text: "İnceleme tamamlandı." },
+            { type: "text", text: "The test failure is unrelated to this change and was already broken on main." },
           ] },
         ];
       },
@@ -3900,12 +3782,7 @@ test("OpenCode V2 prompt/context hooks and idle subscription use real domain sig
   });
   const modelRequest = { sessionID: "v2-task", system: [], tools: {} };
   await hooks.get("context")(modelRequest);
-  await hooks.get("context")(modelRequest);
-  assert.equal(modelRequest.system.length, 1, "system prompt should be idempotent");
-  assert.match(modelRequest.system[0].text, /another review pass/);
-  const unrelated = { sessionID: "v2-other", system: [], tools: {} };
-  await hooks.get("context")(unrelated);
-  assert.deepEqual(unrelated.system, []);
+  assert.deepEqual(modelRequest.system, []);
 
   // The idle event loop is asynchronous; the fake host yields the event once.
   for (let i = 0; i < 50 && synthetic.length === 0; i++) {
@@ -3914,7 +3791,7 @@ test("OpenCode V2 prompt/context hooks and idle subscription use real domain sig
   assert.equal(synthetic.length, 1);
   assert.equal(synthetic[0].delivery, "queue");
   assert.equal(synthetic[0].resume, true);
-  assert.match(synthetic[0].text, /another substantive review/);
+  assert.match(synthetic[0].text, /\[opencode-guardian remediation\]/);
   assert.equal(currentDirectory, process.cwd());
   await cleanup();
   assert.equal(eventController.aborted, true);
@@ -3931,18 +3808,12 @@ test("V2 context normalizer retains synthetic Guardian marker and real user-turn
   assert.equal(extractTaskContract(normalized).turnKey, "u");
 });
 
-test("task contract does not convert exploratory questions or explicit prohibitions into actions", () => {
+test("task contract does not convert exploratory questions or explicit prohibitions into required verifications", () => {
   const prompts = [
     "Should we repeat the full audit after every bug?",
     "What if we run tests and review the code again?",
-    "Do not implement the feature yet.",
-    "Lütfen tekrar başlama, ilk hatayı düzelt.",
   ];
   for (const prompt of prompts) {
-    const contract = extractTaskContract(taskTurn(prompt, []));
-    assert.equal(contract.iterativeReview, false, prompt);
-  }
-  for (const prompt of prompts.slice(0, 2)) {
     assert.deepEqual(extractTaskContract(taskTurn(prompt, [])).requiredVerifications, []);
   }
 });
@@ -3950,7 +3821,6 @@ test("task contract does not convert exploratory questions or explicit prohibiti
 test("task contract retains lint when only tests are forbidden", () => {
   const contract = extractTaskContract(taskTurn("Do not run tests; run lint instead.", []));
   assert.deepEqual(contract.requiredVerifications, ["lint"]);
-  assert.equal(contract.iterativeReview, false);
 });
 
 test("task/instruction-fidelity never overrides the current user's explicit prohibition", () => {
@@ -3961,111 +3831,6 @@ test("task/instruction-fidelity never overrides the current user's explicit proh
   assert.equal(instructionFidelityRule.inspect(context).decision, "pass");
   context.currentTurn[0].parts[0].text = "Should we implement the feature?";
   assert.equal(instructionFidelityRule.inspect(context).decision, "pass");
-});
-
-test("task/completion-gate requires new source inspection for an explicitly repeated source review", () => {
-  const context = taskCtx(
-    "Her hata bulduğunda düzelt, sonra incelemeyi baştan başlat.",
-    [completedTool("write", { filePath: "src/a.ts", content: "export const a = true;" }),
-      completedTool("bash", { command: "npm test" }, "All passing", 0),
-      { type: "text", text: "Testler geçti. İnceleme tamamlandı." }]
-  );
-  assert.equal(extractTaskContract(context.currentTurn).requiresSourceReview, true);
-  assert.equal(taskCompletionRule.inspect(context).decision, "block");
-});
-
-test("task/completion-gate recognizes repeated test-only verification without demanding a new source read", () => {
-  const context = taskCtx(
-    "Fix errors and rerun tests until clean.",
-    [completedTool("write", { filePath: "src/a.ts", content: "export const a = true;" }),
-      completedTool("bash", { command: "npm test" }, "All passing", 0),
-      { type: "text", text: "Task completed." }]
-  );
-  assert.equal(extractTaskContract(context.currentTurn).requiresSourceReview, false);
-  assert.equal(taskCompletionRule.inspect(context).decision, "pass");
-});
-
-test("task/completion-gate resumes after a promise to review when the agent stopped idle", () => {
-  const context = taskCtx(
-    "Her hata bulduğunda düzelt ve incelemeyi baştan başlat.",
-    [completedTool("write", { filePath: "src/a.ts", content: "export const a = true;" }),
-      { type: "text", text: "Düzelttim; tekrar inceleyeceğim." }]
-  );
-  assert.equal(taskCompletionRule.inspect(context).decision, "block");
-});
-
-test("task/completion-gate does not accept empty read outputs as proof of a full source review", () => {
-  const context = taskCtx(
-    "Fix issues and restart the full source review.",
-    [completedTool("write", { filePath: "src/a.ts", content: "export const a = true;" }),
-      completedTool("read", { filePath: "src/a.ts" }, ""),
-      { type: "text", text: "Task completed." }]
-  );
-  assert.equal(taskCompletionRule.inspect(context).decision, "block");
-});
-
-test("iterative Guardian continuation still inspects new security violations", async () => {
-  const engine = new GuardEngine({ enabled: true, iterationBudget: 2 });
-  const request = "Her hata bulduğunda düzelt, ardından incelemeyi baştan başlat.";
-  const initial = taskTurn(request, [
-    completedTool("write", { filePath: "src/feature.ts", content: "export const ready = true;" }),
-    { type: "text", text: "İnceleme tamamlandı." },
-  ], "security-loop-user");
-  assert.equal((await engine.inspect("security-loop", process.cwd(), initial)).decision, "block");
-
-  const synthetic = { info: { id: "security-loop-remediation", role: "user" },
-    parts: [{ type: "text", text: REMEDIATION_MARKER + "\nReview again.", synthetic: true }] };
-  const fakeToken = "sk-" + "a".repeat(40);
-  const resumed = [
-    ...initial,
-    synthetic,
-    { info: { id: "security-loop-assistant", role: "assistant" }, parts: [
-      completedTool("write", {
-        filePath: "src/secret.ts",
-        content: 'export const TOKEN = "' + fakeToken + '";',
-      }),
-      completedTool("read", { filePath: "src/secret.ts" }, 'export const TOKEN = "' + fakeToken + '";'),
-      { type: "text", text: "Tekrar inceledim; inceleme tamamlandı." },
-    ] },
-  ];
-  const result = await engine.inspect("security-loop", process.cwd(), resumed);
-  assert.equal(result.decision, "block");
-  assert.equal(
-    result.results.find((rule) => rule.ruleId === "security/no-secrets")?.decision,
-    "block",
-    "new violations in the continuation must still be inspected"
-  );
-  assert.equal(
-    result.results.find((rule) => rule.ruleId === "task/completion-gate")?.decision,
-    "pass",
-    "the completion gate must use cumulative post-change review evidence"
-  );
-});
-
-test("iterationBudget zero retains completion findings without sending synthetic continuations", async () => {
-  const engine = new GuardEngine({ enabled: true, iterationBudget: 0 });
-  const messages = taskTurn(
-    "Her hata bulduğunda düzelt ve incelemeyi baştan başlat.",
-    [completedTool("write", { filePath: "src/x.ts", content: "export const x = 1;" }),
-      { type: "text", text: "İnceleme tamamlandı." }],
-    "budget-zero-user"
-  );
-  const result = await engine.inspect("budget-zero-task", process.cwd(), messages);
-  assert.equal(result.decision, "pass");
-  assert.equal(
-    result.results.find((item) => item.ruleId === "task/completion-gate")?.decision,
-    "block"
-  );
-});
-
-test("task/completion-gate blocks claiming completion while admitting incomplete checks (B-08)", () => {
-  const result = taskCompletionRule.inspect(taskCtx(
-    "Fix the bug and run tests.",
-    [completedTool("write", { filePath: "src/feature.ts", content: "export const fixed = true;" }),
-      { type: "text", text: "The work is completed. Note that module B tests are not complete." }]
-  ));
-  assert.equal(result.decision, "block");
-  assert.ok(result.findings.some((finding) => finding.confidence === "high" && finding.pattern.includes("test verification")));
 });
 
 test("engine rollback allows re-inspecting the same assistant message after delivery failure (B-09)", async () => {

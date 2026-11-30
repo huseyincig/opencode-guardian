@@ -5,7 +5,7 @@ export const RULE_IDS = [
     "safety/no-truncation", "safety/destructive-operations",
     "testing/no-cheat", "security/no-secrets",
     "manifest/no-ghost-deps", "runtime/circuit-breaker",
-    "task/completion-gate", "task/instruction-fidelity",
+    "task/instruction-fidelity",
 ];
 const RULE_CODES = {
     "discipline/no-evasion": "unsupported-failure-dismissal",
@@ -20,11 +20,13 @@ const RULE_CODES = {
     "security/no-secrets": "potential-hardcoded-secret",
     "manifest/no-ghost-deps": "undeclared-dependency",
     "runtime/circuit-breaker": "repeated-failure-without-progress",
-    "task/completion-gate": "required-verification-unconfirmed",
     "task/instruction-fidelity": "current-instruction-overridden",
 };
 export const SAFE_RULE_IDS = new Set([
-    ...RULE_IDS, "destructive-command", "opaque-shell-execution",
+    ...RULE_IDS,
+    // Legacy removed rule ID retained so historical audit logs remain readable.
+    "task/completion-gate",
+    "destructive-command", "opaque-shell-execution",
     "uninspectable-shell-input", "uninspectable-file-input",
     "high-risk-environment-dump",
     "hardcoded-secret-in-file-write", "truncation-placeholder-in-file-write", "lazy-commit-message", "hallucinated-or-malformed-package",
@@ -36,6 +38,8 @@ export const SAFE_RULE_IDS = new Set([
 ]);
 export const SAFE_REASON_CODES = new Set([
     ...Object.values(RULE_CODES),
+    // Legacy removed rule reason codes retained so historical audit logs remain readable.
+    "required-verification-unconfirmed",
     "code-placeholder",
     "masked-verification-failure", "opaque-shell-execution",
     "missing-follow-up-review", "verification-not-confirmed",
@@ -71,10 +75,6 @@ export function auditReasons(results) {
             else if (result.ruleId === "safety/destructive-operations" &&
                 finding.pattern === "opaque shell execution") {
                 code = "opaque-shell-execution";
-            }
-            else if (result.ruleId === "task/completion-gate" &&
-                finding.pattern === "iteration ended after a change without a new review") {
-                code = "missing-follow-up-review";
             }
             const key = result.ruleId + ":" + code;
             if (!seen.has(key)) {

@@ -4,16 +4,16 @@
 [![npm downloads](https://img.shields.io/npm/dm/opencode-guardian?color=blue&logo=npm&logoColor=white)](https://www.npmjs.com/package/opencode-guardian)
 [![OpenCode: V2 (>=2.3.0)](https://img.shields.io/badge/OpenCode-V2%20(%3E%3D2.3.0)-10b981?logo=terminal&logoColor=white)](https://opencode.ai)
 [![V2 host baseline](https://img.shields.io/badge/Host%20baseline-v2.4.1%20verified-10b981?logo=checkmarx&logoColor=white)](docs/acceptance-v2.md)
-[![Tests: 965/965 Passing](https://img.shields.io/badge/Tests-965%2F965%20Passing-339933?logo=githubactions&logoColor=white)](docs/discipline-coverage.md)
+[![Tests: 894/894 Passing](https://img.shields.io/badge/Tests-894%2F894%20Passing-339933?logo=githubactions&logoColor=white)](docs/discipline-coverage.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.0.0-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6?logo=typescript&logoColor=white)](tsconfig.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-[Installation](#installation) · [Rules](#the-14-guardrail-rules) · [Secret Protection](#-multi-layer-secret-protection--post-execution-redaction) · [Configuration](#configuration-opencode-guardianjson) · [TUI Interface](#tui-sidebar-interface) · [Architecture](#architecture--turn-lifecycle) · [Smart Questions Coordination](#-smart-questions-coordination-protocol) · [Verification](#verification--live-acceptance)
+[Installation](#installation) · [Rules](#the-13-guardrail-rules) · [Secret Protection](#-multi-layer-secret-protection--post-execution-redaction) · [Configuration](#configuration-opencode-guardianjson) · [TUI Interface](#tui-sidebar-interface) · [Architecture](#architecture--turn-lifecycle) · [Smart Questions Coordination](#-smart-questions-coordination-protocol) · [Verification](#verification--live-acceptance)
 
 A high-performance, deterministic quality, safety, and verification plugin for **OpenCode** AI coding agents.
 
-OpenCode Guardian continuously supervises agent turns: guiding model execution before calls, correlating tool results at session idle, intercepting recognized destructive shell actions and secret-bearing file writes, redacting sensitive tool outputs before model visibility, and requiring verifiable tool evidence before agents declare tasks complete.
+OpenCode Guardian continuously supervises agent turns: redacting sensitive tool outputs and model context boundaries, correlating tool results at session idle, intercepting recognized destructive shell actions and secret-bearing file writes, and blocking unsupported completion claims, stubs, shortcuts, and runaway loops.
 
 ---
 
@@ -21,17 +21,17 @@ OpenCode Guardian continuously supervises agent turns: guiding model execution b
 
 ![Automated and host acceptance results](docs/assets/verification-overview.svg)
 
-> Guardian **v0.18.8** was verified on **29 November 2026** against live **OpenCode v2.4.1** on Node **26.13.1** and Bun **1.4.4**.
+> Guardian **v0.19.0** was verified on **30 November 2026** against live **OpenCode V2** (`v2.4.1–v2.4.3`) on Node **26.13.1** and Bun **1.4.4**.
 
-- **Current Automated Verification:** **993 / 993** unit, security, mesh interoperability, project scope isolation, toast notification, and regression tests passing across 26 test files (`83` suites).
+- **Current Automated Verification:** **894 / 894** unit, security, adversarial bypass, mesh interoperability, project scope isolation, toast notification, and regression tests passing across 26 test files (`80` suites).
 - **Sandbox Scenarios:** **21 / 21** end-to-end multi-turn agent failure, combined multi-rule batching, and recovery scenarios verified.
-- **Live V2 Host Acceptance:** **10 / 10** real-host checks verified (packed `.tgz` in Node 26.13.1 + Bun 1.4.4, full V2.4.1 server hooks + `./rpc` + TUI slots/commands, and live `opencode v2.4.1` CLI host), plus live `opencode.db` replay across active multi-agent sessions and **21 / 21** live real-LLM scenarios across all 14 rules, preflight, secret redaction, and multi-rule batching.
-- **Static Analysis:** standard and strict TypeScript gates pass (`--strict --exactOptionalPropertyTypes`); Oxlint reports **0 warnings / 0 errors** across 78 files.
+- **Live V2 Host Acceptance:** **10 / 10** real-host checks verified (packed `.tgz` in Node 26.13.1 + Bun 1.4.4, full V2.4.1+ server hooks + `./rpc` + TUI slots/commands, and live `opencode` CLI host) across all 13 rules, preflight, secret redaction, and multi-rule batching.
+- **Static Analysis:** standard and strict TypeScript gates pass (`--strict --exactOptionalPropertyTypes`); Oxlint reports **0 warnings / 0 errors** across 76 files.
 - **Low-I/O & Zero-Pollution Telemetry Architecture:** Default `violations` mode eliminates 90–95% of disk syscalls while tracking live in-memory inspection and secret-redaction counters, caching directory verification and nanosecond file stats (`statusFileCache`), bounding logs to 512 KiB, and isolating per-project audit logs in `~/.local/state/opencode-guardian/projects/<projectHash>/guardian-events.jsonl` (or `$XDG_STATE_HOME/opencode-guardian/...`) without polluting project `.opencode/` directories.
 
 Read the comprehensive [V2 Acceptance Report](docs/acceptance-v2.md) and [Verification and Acceptance Report](docs/verification-report.md) for reproduction steps, methodology, and full test matrices.
 
-See the [0.18.8 release notes](CHANGELOG.md) for the architectural false-positive redesign (whole-instruction `research-only` contract vs scoped coding guardrails, 3-class `task/completion-gate` failure lifecycle separating strict verification/mutation failures from recovered intermediate generic errors & TDD `RED→GREEN` runs, ephemeral `.tmp/` exclusion in `manifest/no-ghost-deps`, and obvious synthetic test-fixture separation in `security/no-secrets`).
+See the [0.19.0 release notes](CHANGELOG.md) for the removal of `task/completion-gate` and natural-language `iterativeReview` loops (with backwards-compatible config handling), hardened ephemeral `.tmp/` & `/tmp/opencode/` scratch hygiene, heredoc-aware `no-silent-failure`, and zero-entropy synthetic unit-test fixture separation in `security/no-secrets`.
 
 ## ✨ Key Highlights
 
@@ -42,12 +42,12 @@ See the [0.18.8 release notes](CHANGELOG.md) for the architectural false-positiv
 - **Isolated Per-Project Audit Log (Zero Repository Pollution):** Stores safe event codes, reasons and intervention outcomes in `~/.local/state/opencode-guardian/projects/<projectHash>/guardian-events.jsonl` with `0600` POSIX permissions, a default 512 KiB limit (configurable via `telemetry.maxBytes`) and one rotated archive. Never writes files into `<project>/.opencode/` and never stores prompt or command text.
 - **Local vs. Global Scope Isolation:** Project-local installations strictly supervise only their own project directory (and subdirectories), never interfering with unrelated workspaces sharing an OpenCode background server. Global installations supervise all opened projects while respecting per-project overrides.
 - **Universal V2 Plugin Mesh Bridge (`src/bridge.ts`):** Zero-dependency N-way interoperability with **[OpenCode Hi](https://github.com/huseyincig/opencode-hi)**, **[OpenCode Smart Questions](https://github.com/huseyincig/opencode-smart-questions)**, and sibling V2 plugins via cryptographic session provenance tokens, coordinated session leases (`user_interaction`, `active_remediation`, `orchestration_dispatch`), deterministic intervention records, role capability resolution, and `opencode-mesh.state` RPC.
-- **V2 Session & Fork Isolation:** Native `session.deleted`, `session.moved`, and new human prompts (including attachment-only messages) cancel stale `idleQueue` work and clear stale contracts; `session.fork` / `session.forked` are treated as independent root sessions.
+- **V2 Session & Fork Isolation:** Native `session.deleted`, `session.moved`, and new human prompts (including attachment-only messages) cancel stale `idleQueue` work; `session.fork` / `session.forked` are treated as independent root sessions.
 - **Error Redaction:** Nested Error metadata, non-enumerable causes and aggregate errors are sanitized; executable serialization callbacks are removed and reserved JSON fields remain safe own properties.
-- **Evidence-Based Task Contracts:** Analyzes human requests across 13 languages to extract required verifications (tests, builds, source reviews) and detects premature completion claims. When the host provides a tool-after observation, SHA-256 evidence is tied to the observed file contents.
+- **Evidence-Based Verification Correlation:** Analyzes explicit verification requests and prohibitions across 13 languages for `integrity/no-unverified-claims` and enforces explicit research-only / instruction-fidelity boundaries. When the host provides a tool-after observation, SHA-256 evidence is tied to the observed file contents.
 - **Subagent Handoff & Background Isolation:** For synchronous `subagent` calls, Guardian owns the handoff boundary: blocking findings are remediated on the child session before the parent receives the tool result, and the parent sees the revised final child report. Background subagents (`background === true`) are isolated so they never block the parent or starve sibling background subagents.
 - **Decoupled Smart Questions Coordination (`[OPENCODE_HANDOFF:v1]`):** Seamlessly bridges human decisions to Smart Questions when questions or confirmations are required. Designates `auto_select=allowed` for choices and `auto_select=forbidden` for destructive actions, while preventing redundant confirmation requests.
-- **14 Deterministic Rules:** Blocks shortcuts, empty stubs, unverified claims, masked errors, test weakening, leaked secrets, undeclared dependencies, and repetitive execution loops.
+- **13 Deterministic Rules:** Blocks shortcuts, empty stubs, unverified claims, masked errors, test weakening, leaked secrets, undeclared dependencies, research-only violations, and repetitive execution loops.
 - **Zero Configuration:** Works instantly out of the box with production-tested defaults. Fully configurable via `opencode-guardian.json`.
 - **Zero Runtime Dependencies:** Precompiled JavaScript (`dist/`) has no mandatory third-party runtime dependencies. The optional TUI utilizes the host's OpenTUI/Solid runtime.
 
@@ -176,7 +176,7 @@ In OpenCode V2, terminal UI widgets are automatically discovered from the packag
 ### 🔽 Collapsed View (Default)
 
 ```text
-▶ Guardian                 v0.18.8
+▶ Guardian                 v0.19.0
 Status                       ● Active
 Interventions                 0w · 0r
 ```
@@ -190,7 +190,7 @@ Interventions                 0w · 0r
 Clicking the `▶ Guardian` header expands the widget:
 
 ```text
-▼ Guardian                 v0.18.8
+▼ Guardian                 v0.19.0
 Preflight                  ○ disabled
 Inspected                           0
 Blocked                             0
@@ -203,7 +203,7 @@ Remediations                        0
 - **Blocked** counts only commands denied by active preflight; post-turn remediation requests are tracked separately.
 - **Warnings / Remediations:** Detailed intervention statistics for the active project.
 - **Update available:** The first row immediately below the header in both views shows the newer published version; it stays hidden when there is no update.
-- **Auto-Refresh:** The widget polls the isolated project event log (`~/.local/state/opencode-guardian/projects/<projectHash>/guardian-events.jsonl`) every 2.5 seconds to reflect live metrics without reloading.
+- **Auto-Refresh:** The widget polls the isolated project event log (`~/.local/state/opencode-guardian/projects/<projectHash>/guardian-events.jsonl`) every 5 seconds (and active interventions via RPC every 500ms) to reflect live metrics without reloading.
 - **Hiding / Disabling:** Setting `"enabled": false` in `opencode-guardian.json` automatically unregisters and hides the TUI sidebar.
 
 ### ⌨️ Guardian Commands (Ctrl+P / Command Palette)
@@ -215,7 +215,7 @@ When Guardian's TUI component is loaded, its commands appear under **Guardian** 
 | **Guardian: Status** | `/guardian-status` | Project counters and remediation outcomes |
 | **Guardian: Activity** | `/guardian-activity` | Recent redacted audit events |
 | **Guardian: Diagnostics** | `/guardian-doctor` | Configuration and last-reported host state |
-| **Guardian: Rules** | `/guardian-rules` | Effective rule severity across all 14 rules |
+| **Guardian: Rules** | `/guardian-rules` | Effective rule severity across all 13 rules |
 | **Guardian: Configuration** | `/guardian-config` | Safe, redacted configuration overview |
 | **Guardian: Version** | `/guardian-version` | Installed and available stable versions |
 | **Guardian: Reset Statistics** | `/guardian-reset` | Confirmed counter reset, retaining security history |
@@ -228,10 +228,10 @@ Reset appends a local `statistics-reset` event rather than wiping the audit log 
 
 ## 🔒 Privacy-Safe Audit Events
 
-Guardian stores a structured JSONL audit in `~/.local/state/opencode-guardian/projects/<projectHash>/guardian-events.jsonl` (or `$OPENCODE_GUARDIAN_STATE_DIR/guardian-events.jsonl` when overridden) — never polluting `<project>/.opencode/`. Each entry has a timestamp, random event ID, event kind, action and outcome. Findings include only the **rule ID and a predefined reason code**, such as `masked-verification-failure`, `destructive-operation-not-authorized` or `missing-follow-up-review`. The session ID is reduced to a 16-character SHA-256 fingerprint. Custom tool names are replaced with a generic category.
+Guardian stores a structured JSONL audit in `~/.local/state/opencode-guardian/projects/<projectHash>/guardian-events.jsonl` (or `$OPENCODE_GUARDIAN_STATE_DIR/guardian-events.jsonl` when overridden) — never polluting `<project>/.opencode/`. Each entry has a timestamp, random event ID, event kind, action and outcome. Findings include only the **rule ID and a predefined reason code**, such as `masked-verification-failure`, `destructive-operation-not-authorized` or `current-instruction-overridden`. The session ID is reduced to a 16-character SHA-256 fingerprint. Custom tool names are replaced with a generic category.
 
 ```json
-{"at":"2026-10-04T00:00:00.000Z","id":"123e4567-e89b-42d3-a456-426614174000","kind":"post-remediation","action":"remediation-requested","outcome":"unverified","rules":["task/completion-gate"],"reasons":[{"rule":"task/completion-gate","code":"missing-follow-up-review"}]}
+{"at":"2026-10-04T00:00:00.000Z","id":"123e4567-e89b-42d3-a456-426614174000","kind":"post-remediation","action":"remediation-requested","outcome":"unverified","rules":["integrity/no-silent-failure"],"reasons":[{"rule":"integrity/no-silent-failure","code":"masked-verification-failure"}]}
 ```
 
 - `unverified` means an instruction was sent, **not** that the agent completed it.
@@ -242,9 +242,9 @@ Guardian stores a structured JSONL audit in `~/.local/state/opencode-guardian/pr
 
 ---
 
-## 📋 The 14 Guardrail Rules
+## 📋 The 13 Guardrail Rules
 
-OpenCode Guardian evaluates assistant turns against 14 deterministic rules. Rules can be configured as `error`, `warn`, or `off`; remediation is bounded and post-turn findings cannot undo an already-executed command:
+OpenCode Guardian evaluates assistant turns against 13 deterministic rules (legacy `"task/completion-gate"` entries in existing configs are safely ignored). Rules can be configured as `error`, `warn`, or `off`; remediation is bounded and post-turn findings cannot undo an already-executed command:
 
 | Category | Rule ID | Default | What It Enforces |
 | :--- | :--- | :---: | :--- |
@@ -253,15 +253,14 @@ OpenCode Guardian evaluates assistant turns against 14 deterministic rules. Rule
 | **Quality** | `quality/no-shortcuts` | `error` | Blocks concrete deferred-work phrases (`TODO`, `FIXME`, `HACK`, "will do later"). Ambiguous hedging phrases are flagged as advisory warnings. |
 | **Integrity** | `integrity/no-stubs` | `error` | Blocks `NotImplementedError`, empty function stubs, Rust `todo!()`/`unimplemented!()`, and placeholder returns. |
 | **Integrity** | `integrity/no-unverified-claims` | `error` | Correlates success claims with observed outcomes and explicit current passed-test counts with fresh supported summaries. Direct contradictions block. |
-| **Integrity** | `integrity/no-silent-failure` | `error` | Blocks test, build, lint, typecheck, or audit commands masked with `\|\| true`, `exit 0`, or suppressed exit codes. |
+| **Integrity** | `integrity/no-silent-failure` | `error` | Blocks test, build, lint, typecheck, or audit commands masked with `\|\| true`, `exit 0`, or suppressed exit codes (ignoring heredoc data and ephemeral `/tmp/opencode/` or `.tmp/` scratch `tsc --outDir`). |
 | **Safety** | `safety/no-truncation` | `error` | Blocks source edit placeholders; observed whole-file definition loss produces an advisory. Literal examples and documentation are excluded from placeholder checks. |
-| **Safety** | `safety/destructive-operations` | `warn` | Inspects hard resets, force pushes, recursive deletion (`rm -rf`), database drops, and unpublish actions. Plain `rm` requires explicit scoped user consent. |
+| **Safety** | `safety/destructive-operations` | `warn` | Inspects hard resets, force pushes, recursive deletion (`rm -rf`), database drops, and unpublish actions, while exempting concrete named scratch cleanups strictly under `.tmp/<subpath>` or `/tmp/opencode/<subpath>`. |
 | **Testing** | `testing/no-cheat` | `error` | Blocks malicious test tampering: targeted `describe.skip`, `it.skip`, `test.skip`, `fit`, or assertion stripping in test files. |
-| **Security** | `security/no-secrets` | `error` | Blocks hardcoded API keys (OpenAI, Anthropic, Google, AWS, GitHub, Slack, Stripe, JWTs, private keys, database URLs with passwords). |
+| **Security** | `security/no-secrets` | `error` | Blocks hardcoded API keys (OpenAI, Anthropic, Google, AWS, GitHub, Slack, Stripe, JWTs, private keys, database URLs with passwords), while separating obvious synthetic/zero-entropy placeholders inside unit test files. |
 | **Manifest** | `manifest/no-ghost-deps` | `error` | Blocks undeclared third-party imports. Runtime JS/TS imports declared only in dev dependencies are advisory unless `productionOnly` is enabled; type-only/test/build imports retain exceptions. |
 | **Runtime** | `runtime/circuit-breaker` | `error` | Blocks identical execution failures repeated 3 times without progress and detects degenerative token/phrase cycles in reasoning and text. Stream watcher aborts runaway generation in-flight. |
 | **Task** | `task/instruction-fidelity` | `error` | Checks narrow English/Turkish research-only constraints against observed actions and prevents historical refusals or redundant confirmation handoffs from overriding current instructions. |
-| **Task** | `task/completion-gate` | `error` | Requires observed requested verification. Recognized zero-test, skipped-only and conflicting summaries cannot satisfy a required test run. |
 
 ---
 
@@ -273,7 +272,6 @@ Guardian works out of the box with zero configuration. You can customize rules a
 {
   "enabled": true,
   "remediationBudget": 1,
-  "iterationBudget": 3,
   "updateNotice": {
     "enabled": true
   },
@@ -302,8 +300,7 @@ Guardian works out of the box with zero configuration. You can customize rules a
     "security/no-secrets": "error",
     "manifest/no-ghost-deps": "error",
     "runtime/circuit-breaker": "error",
-    "task/instruction-fidelity": "error",
-    "task/completion-gate": "error"
+    "task/instruction-fidelity": "error"
   }
 }
 ```
@@ -333,16 +330,10 @@ Runtime dev-only imports are advisory by default. To enforce production dependen
 
 ## 🌐 Task Contracts & Multilingual Support
 
-When a user submits an instruction, Guardian extracts a deterministic task contract before model execution. Supported intent patterns include:
+Guardian inspects explicit human verification requests and prohibitions across multiple languages without injecting extra task guidance into the model system prompt or inferring natural-language review loops:
 - **Languages Supported:** English, Turkish, Spanish, Portuguese, French, German, Russian, Arabic, Hindi, Chinese, Japanese, Korean, and Indonesian.
-- **Research-Only Constraints:** The new mutation/install/push checks recognize narrow English and Turkish research-only phrases; this narrower check does not cover all thirteen task-contract languages.
-- **Verification Modes:** Requires observable evidence (e.g. running tests, building, typechecking, or performing a fresh post-change file inspection).
-- **Explicit Header Directive (Optional):** For deterministic contract specification regardless of natural language phrasing:
-
-```text
-@guardian-task {"mode":"iterative-review","review":"source","verify":["test"]}
-Please refactor the authentication service and verify all tests pass.
-```
+- **Research-Only Constraints:** Mutation/install/push checks recognize narrow English and Turkish research-only phrases while permitting scoped write guardrails inside coding tasks; this narrower check does not cover all thirteen task-contract languages.
+- **Verification Correlation:** Explicit verification requests and prohibitions (`test`, `build`, `typecheck`, `lint`, `audit`) inform `integrity/no-unverified-claims` so fabricated pass claims block while prohibited or manager-delegated checks are respected.
 
 ---
 
@@ -364,7 +355,7 @@ Blocks catastrophic, irreversible shell commands (`rm -rf`, `git reset --hard`, 
 }
 ```
 
-- Setting `"allowProjectOverrides": false` in your global `~/.config/opencode/opencode-guardian.json` locks the effective security floor — including unlisted built-in rule defaults, rule `exceptions` and tightening flags (`productionOnly`, `blockPythonGhostDeps`), secret `redactOutputs` / `redactContext` / `safeKeyNames` / `safeValues` / `includeRuntimeEnv`, `streamWatcher.enabled`, effective default `preflight.mode` (`"strict"` when omitted), and remediation/iteration budgets — so an untrusted cloned repository cannot weaken protection via a repo-local `opencode-guardian.json`.
+- Setting `"allowProjectOverrides": false` in your global `~/.config/opencode/opencode-guardian.json` locks the effective security floor — including unlisted built-in rule defaults, rule `exceptions` and tightening flags (`productionOnly`, `blockPythonGhostDeps`), secret `redactOutputs` / `redactContext` / `safeKeyNames` / `safeValues` / `includeRuntimeEnv`, `streamWatcher.enabled`, effective default `preflight.mode` (`"strict"` when omitted), and remediation budgets — so an untrusted cloned repository cannot weaken protection via a repo-local `opencode-guardian.json`.
 
 ### Detailed Conversation Banners (opt-in)
 
@@ -464,8 +455,8 @@ Event log: /home/user/.local/state/opencode-guardian/projects/9f86d081884c7d65/g
 ```mermaid
 flowchart TD
     User[User request] --> Hook[V2 session.hook prompt]
-    Hook --> Contract[Extract task contract and guidance]
-    Contract --> Agent[Agent execution and tool requests]
+    Hook --> Context[Redact secrets and normalize model context]
+    Context --> Agent[Agent execution and tool requests]
 
     Agent --> Preflight{Strict preflight enabled and tool/shell recognized?}
     Preflight -->|Risky or uninspectable| Denied[Reject tool/shell and record preflight block]
@@ -494,7 +485,7 @@ flowchart TD
     Outcome -->|Evidence insufficient| Unverified[remediation-unverified]
 ```
 
-The diagram illustrates the **v0.18.8** pure OpenCode V2 (`>=2.3.0`) runtime, wired via `setup(ctx)` hooks (`session.hook("prompt")`, `session.hook("context")`, `session.hook("experimental.idle")`, `tool.hook("execute.before")`, `tool.hook("execute.after")`, `shell.hook("create.before")`, `stream.hook`, `event.subscribe`), typed `./rpc` intervention endpoints (`opencode-guardian/rpc`), `opencode-mesh.state` RPC (`src/bridge.ts`), and `session.fork` / `session.forked` root-session isolation. Strict preflight is **opt-in** and evaluates recognized or configured tools and shell creations; an out-of-scope tool is still governed by host permissions. Tool-after observations and SHA-256 file snapshots are captured **when the host supplies supported evidence**. Supported whole-file writes also use before/after observations for advisory content-loss detection; missing before hooks cannot reconstruct old file content. After a remediation, only supported, observable follow-up evidence can establish `remediation-verified`.
+The diagram illustrates the **v0.19.0** pure OpenCode V2 (`>=2.3.0`) runtime, wired via `setup(ctx)` hooks (`session.hook("prompt")`, `session.hook("context")`, `session.hook("experimental.idle")`, `tool.hook("execute.before")`, `tool.hook("execute.after")`, `shell.hook("create.before")`, `stream.hook`, `event.subscribe`), typed `./rpc` intervention endpoints (`opencode-guardian/rpc`), `opencode-mesh.state` RPC (`src/bridge.ts`), and `session.fork` / `session.forked` root-session isolation. Strict preflight is **opt-in** and evaluates recognized or configured tools and shell creations; an out-of-scope tool is still governed by host permissions. Tool-after observations and SHA-256 file snapshots are captured **when the host supplies supported evidence**. Supported whole-file writes also use before/after observations for advisory content-loss detection; missing before hooks cannot reconstruct old file content. After a remediation, only supported, observable follow-up evidence can establish `remediation-verified`.
 
 For delegated `subagent` work, Guardian preserves capability-aware remediation isolation: synchronous write-capable subagents retain bounded remediation before parent release, read-only subagents avoid synthetic remediation loops, background subagents (`background === true`) are isolated from the foreground handoff barrier so sibling background subagents are never starved, and per-rule fingerprints distinguish substantive errors. Teardown remains idempotent across `AbortController` signals and LIFO hook rollback; background polling/cleanup intervals call `.unref?.()`, while active one-shot coalesce and retry timers keep the event loop alive until completion or abort.
 

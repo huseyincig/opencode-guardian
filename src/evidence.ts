@@ -954,11 +954,78 @@ export function isSafeEphemeralScratchRemoval(command: string): boolean {
   }
   if (targets.length === 0) return false;
   return targets.every((target) => {
-    if (!target || /[*?[\]{}~]/.test(target)) return false;
+    if (!target || /[*?[\]{}~'"\\\s]/.test(target)) return false;
     const norm = target.replace(/\\/g, "/").replace(/^\.\//, "");
     if (!norm.startsWith(".tmp/") || norm === ".tmp/") return false;
     const segments = norm.split("/");
     return segments.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
+  });
+}
+
+/**
+ * True for concrete `rm` / `rm -rf` cleanup of named ephemeral scratch paths strictly inside
+ * `.tmp/<subpath>` or `/tmp/opencode/<subpath>` (no sudo, no globs, no quotes/backslashes/whitespace,
+ * no `..`, no bare `.tmp/` or `/tmp/opencode/`).
+ * Optionally resolves simple literal variable references (e.g. `S=.tmp/hi-scratch/aud; rm -rf $S`)
+ * captured from earlier unconditional stages of the same command.
+ */
+export function isSafeScratchCleanupCommand(
+  command: string,
+  localVars?: ReadonlyMap<string, string>
+): boolean {
+  const trimmed = command.trim();
+  if (!trimmed || /[;&|\n\x60<>]/.test(trimmed)) return false;
+  if (/^\s*sudo\b/i.test(trimmed)) return false;
+  const match = /^(?:\/(?:[A-Za-z0-9._-]+\/)+)?rm\s+(.+)$/i.exec(trimmed);
+  if (!match?.[1]) return false;
+  const tokens = match[1].match(/"(?:\\.|[^"\\])*"|'[^']*'|\S+/g) ?? [];
+  const targets: string[] = [];
+  let endOfOpts = false;
+  for (const rawTok of tokens) {
+    const isSingleQuoted = rawTok.startsWith("'") && rawTok.endsWith("'");
+    const isDoubleQuoted = rawTok.startsWith('"') && rawTok.endsWith('"');
+    const tok = isSingleQuoted || isDoubleQuoted ? rawTok.slice(1, -1) : rawTok;
+    // Reject embedded shell quotes, backslashes, or whitespace inside tokens so split-quote traversal
+    // (`'.'.` / `'..'`) or IFS word-splitting can never smuggle non-scratch targets.
+    if (/['"\\\s]/.test(tok)) return false;
+    if (!endOfOpts && tok === "--") {
+      endOfOpts = true;
+      continue;
+    }
+    if (!endOfOpts && tok.startsWith("-")) {
+      // Allow standard rm flags (-f, -r, -R, -d, --force, --recursive, --dir).
+      if (/^-(?:[frRd]+|-(?:force|recursive|dir))$/.test(tok)) continue;
+      return false;
+    }
+    let resolved = tok;
+    if (!isSingleQuoted && resolved.includes("$")) {
+      if (!localVars || localVars.size === 0) return false;
+      resolved = resolved.replace(
+        /\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g,
+        (full, braced?: string, bare?: string) => {
+          const key = braced ?? bare ?? "";
+          return localVars.get(key) ?? full;
+        }
+      );
+    }
+    if (resolved.includes("$") || /['"\\\s]/.test(resolved)) return false;
+    targets.push(resolved);
+  }
+  if (targets.length === 0) return false;
+  return targets.every((target) => {
+    if (!target || /[*?[\]{}~'"\\\s]/.test(target)) return false;
+    const norm = target.replace(/\\/g, "/").replace(/^\.\//, "");
+    let subpath: string | undefined;
+    if (norm.startsWith(".tmp/")) {
+      subpath = norm.slice(".tmp/".length);
+    } else if (norm.startsWith("/tmp/opencode/")) {
+      subpath = norm.slice("/tmp/opencode/".length);
+    } else {
+      return false;
+    }
+    if (!subpath) return false;
+    const segments = subpath.replace(/\/+$/, "").split("/");
+    return segments.length > 0 && segments.every((seg) => seg.length > 0 && seg !== "." && seg !== "..");
   });
 }
 
@@ -986,7 +1053,7 @@ function isLikelyShellFileDeletion(command: string, depth = 0): boolean {
   ].some((nested) => isLikelyShellFileDeletion(nested, depth + 1));
 }
 
-function splitTopLevelShellSegments(
+export function splitTopLevelShellSegments(
   command: string
 ): Array<{ text: string; followedBy?: string }> {
   const segments: Array<{ text: string; followedBy?: string }> = [];
@@ -2090,7 +2157,7 @@ export interface VerificationSnapshot {
 const evictedSnapshotMaps = new WeakSet<ReadonlyMap<string, VerificationSnapshot>>();
 
 /**
- * Shared snapshot freshness check used by task-policy, remediation verification,
+ * Shared snapshot freshness check used by remediation verification
  * and unverified-claims so disk tampering after verification is detected uniformly.
  */
 export function isVerificationSnapshotCurrent(

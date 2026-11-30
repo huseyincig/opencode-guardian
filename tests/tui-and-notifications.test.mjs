@@ -1485,7 +1485,7 @@ describe("Guardian Slash Commands", () => {
     const config = await guardianCommandReport("config", dir, "0.6.5");
     assert.match(config.message, /Sensitive configuration values are not displayed/);
     const rules = await guardianCommandReport("rules", dir, "0.6.5");
-    assert.match(rules.message, /task\/completion-gate/);
+    assert.match(rules.message, /task\/instruction-fidelity/);
   });
 
   test("configuration diagnostics fail safely without showing private file contents", async (t) => {

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.19.0 — 2026-11-30
+
+### Removed
+- **Removed `task/completion-gate`, `task-policy`, Natural-Language `iterativeReview` Inference, and `taskGuidance` System-Prompt Injection:**
+  - Eliminated the #1 source (~84%) of live production false-positive blocking remediations (`src/rules/task-completion.ts`, `src/task-policy.ts`, `taskGuidance`, and prose-guessed `iterativeReview` loops triggered by domain terms like `"Restart"` or historical session command failures).
+  - Reduced built-in rules from 14 to **13 deterministic rules** (`task/instruction-fidelity` for read-only/research-only constraints and historical refusals, plus `integrity/no-unverified-claims` for direct verification contradictions, remain fully active).
+  - `session.hook("context")` now performs only secret redaction and visible-message filtering without injecting extra task guidance into the model system prompt.
+  - **Backwards Compatibility:** Existing user `opencode-guardian.json` files containing legacy `"task/completion-gate"` or `"iterationBudget"` fields remain valid and load without error (while unknown rule typos still fail closed with `GuardianConfigError`); historical audit logs containing `"task/completion-gate"` entries remain readable via `SAFE_RULE_IDS` / `SAFE_REASON_CODES`.
+
+### Fixed
+- **Scratch Hygiene & Synthetic Unit-Test Fixture Precision (with Adversarial Bypass Hardening):**
+  - **Post-Turn Ephemeral Scratch Cleanup (`src/evidence.ts`, `src/rules/destructive-operations.ts`):** Added `isSafeScratchCleanupCommand` so post-turn `safety/destructive-operations` allows concrete named `rm` / `rm -rf` cleanups strictly under `.tmp/<subpath>` or `/tmp/opencode/<subpath>` (including unconditional same-command literal variable assignments such as `S=.tmp/hi-scratch/aud; rm -rf $S` and `C=/tmp/opencode/chk; rm -rf $C`), while strictly rejecting bare scratch roots, globs, `..`, embedded shell quotes (`'..'`), whitespace/IFS splitting, command substitutions inside assignments/`unset`, and conditional/subshell/mutating variable tricks. Shell `preflight` (`critical` / `strict`) remains untouched and fail-closed.
+  - **Heredoc-Aware & Scratch `tsc --outDir` Handling (`src/rules/no-silent-failure.ts`):** Updated `shellVerificationViews` to treat quoted heredoc bodies (`<<'EOF'`, `<<"EOF"`, `<<\EOF`, `<<E'O'F`) as literal data while still extracting live `$(...)`/backtick substitutions from unquoted heredocs (`<<EOF`) and skipping arithmetic `$((...))` left-shift `<<` operators. Added control-flow-aware `stripEphemeralScratchTsc` so ephemeral `tsc --outDir /tmp/opencode/... || true` helpers do not false-block while real verification masks (`tsc --noEmit || true`, `--outFile`, duplicate `--outDir dist`, `npm test || true`, `npm run build || true`) remain blocked.
+  - **Zero-Entropy Synthetic Test Fixtures (`src/rules/no-secrets.ts`):** Extended `isSyntheticTestFixtureToken` (strictly for non-traversal test file paths under `tests/`, `__tests__/`, `*.test.*`, `*.spec.*`) to recognize degenerate repeated-character (`"A".repeat(40)`) and monotonic/repeating-cycle filler tokens (`1234567890...`) with strict absolute non-degenerate caps (`<= 2` chars, immune to padding real keys) and exact capture-group password inspection for connection strings and Bearer/npm tokens. Real/high-entropy keys in tests, traversal paths (`tests/../src/...`), all non-test files, and runtime output/context redaction remain strictly enforced.
+  - **Engine & Command Cleanup (`src/engine.ts`, `src/index.ts`, `src/commands.ts`):** Removed redundant `collectTurnEvidence` passes on remediation/peer-wake turns, removed dead `preIdleControllers.has` branch in `session.hook("prompt")`, and omitted the deprecated no-op `iterationBudget` line from `/guardian-config`.
+- **Verification:**
+  - Updated unit/regression & adversarial bypass suite (`tests/architectural-fp-closure.test.mjs`): **894 / 894** tests passing across 26 test files (`80` suites), **0** Oxlint warnings/errors across 76 files, strict TypeScript clean, **21 / 21** sandbox scenarios, **10 / 10** live OpenCode V2 + Bun `1.4.4` acceptance checks, `check-docs` clean, and `0` audit vulnerabilities.
+
 ## 0.18.8 — 2026-11-29
 
 ### Fixed

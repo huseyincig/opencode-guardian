@@ -7,7 +7,7 @@ import { MESH_SYMBOL, acquireSessionLease, getActiveMeshHandoff, getBlockingSess
 import { forgetGuardianProvenance, createGuardianMessageMetadata, isTrustedGuardianMetadata } from "../dist/provenance.js";
 import { GuardEngine as GuardEngine_1, REMEDIATION_MARKER } from "../dist/engine.js";
 import { COORDINATION_SYMBOL, createHandoffForBlockingResults, formatOpenCodeHandoff, getSmartQuestionsCapability, parseOpenCodeHandoff as parseOpenCodeHandoff_1, registerGuardianCapability } from "../dist/handoff.js";
-import Guardian, { GUARDIAN_INTERVENTION_CLEAR_RPC_METHOD, GUARDIAN_INTERVENTION_RPC_DEFINITION, GUARDIAN_INTERVENTION_RPC_ID, GUARDIAN_INTERVENTION_RPC_METHOD, GuardEngine, OpencodeGuardian, REMEDIATION_MARKER as REMEDIATION_MARKER_2, clearAllAgentCapabilities, extractCurrentTurn, extractTaskContract, forgetMeshSession, getCachedAgentCapability, getLatestMeshIntervention, isSessionRemediating, isTrustedMeshMessage, normalizeV2Messages, parseOpenCodeHandoff, recordMeshIntervention, sanitizeObject, sanitizeUserInstruction, stampMeshMetadata, taskCompletionRule, verifyMeshMetadata } from "../dist/index.js";
+import Guardian, { GUARDIAN_INTERVENTION_CLEAR_RPC_METHOD, GUARDIAN_INTERVENTION_RPC_DEFINITION, GUARDIAN_INTERVENTION_RPC_ID, GUARDIAN_INTERVENTION_RPC_METHOD, GuardEngine, OpencodeGuardian, REMEDIATION_MARKER as REMEDIATION_MARKER_2, clearAllAgentCapabilities, extractCurrentTurn, extractTaskContract, forgetMeshSession, getCachedAgentCapability, getLatestMeshIntervention, isSessionRemediating, isTrustedMeshMessage, normalizeV2Messages, parseOpenCodeHandoff, recordMeshIntervention, sanitizeObject, sanitizeUserInstruction, stampMeshMetadata, verifyMeshMetadata } from "../dist/index.js";
 import { authorizationText } from "../dist/task-constraints.js";
 
 describe("Universal Plugin Mesh & Lease Interop", () => {
@@ -451,7 +451,6 @@ describe("Universal Plugin Mesh & Lease Interop", () => {
 
     assert.ok(contract);
     assert.equal(contract.turnKey, "u-human", "trusted mesh messages must be skipped when extracting human task contract");
-    assert.equal(contract.iterativeReview, false);
     assert.deepEqual(contract.requiredVerifications, []);
     forgetMeshSession(sessionID);
   });
@@ -1036,49 +1035,6 @@ describe("Guardian & Smart Questions Handoff Protocol", () => {
 });
 
 describe("Chat Turn Isolation & Hardening", () => {
-  function failedEvidence() {
-    const failure = {
-      kind: "test",
-      status: "failure",
-      sequence: 1,
-      toolName: "bash",
-      command: "npm test",
-      signature: "test-failure",
-      error: "tests failed",
-    };
-    return {
-      records: [failure],
-      successfulVerifications: [],
-      failures: [failure],
-      fileMutations: [],
-      mutatedFiles: new Set(),
-    };
-  }
-
-  test("write-capable root blocks an unresolved concrete failure without an explicit verification contract", async () => {
-    const result = await taskCompletionRule.inspect({
-      sessionID: "root-session",
-      directory: process.cwd(),
-      messages: [],
-      currentTurn: [
-        {
-          info: { id: "u1", role: "user" },
-          parts: [{ type: "text", text: "Fix the bug." }],
-        },
-        {
-          info: { id: "a1", role: "assistant" },
-          parts: [{ type: "text", text: "I made the change and am stopping here." }],
-        },
-      ],
-      isSubagent: false,
-      ruleConfig: {},
-      evidence: failedEvidence(),
-    });
-
-    assert.equal(result.decision, "block");
-    assert.ok(result.findings.some((finding) => finding.pattern === "unresolved test failure"));
-  });
-
   test("V2 remediation remains synthetic and does not create a phantom pending prompt", async (t) => {
     const fs = await import("node:fs");
     const os = await import("node:os");

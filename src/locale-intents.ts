@@ -209,8 +209,6 @@ function has(text: string, terms: readonly string[]): boolean {
 
 export interface InternationalTaskSignals {
   locale: string;
-  iterativeReview: boolean;
-  requiresSourceReview: boolean;
   requiredVerifications: VerificationKind[];
   explicitAction: boolean;
   /** These are indicators, not a verified interpretation of arbitrary prose. */
@@ -226,26 +224,18 @@ export function extractInternationalSignals(input: string): InternationalTaskSig
   if (!text) return undefined;
   const candidates = LOCALES.map((locale) => {
     const hypothetical = has(text, locale.hypothetical);
-    const negated = has(text, locale.negativeIteration);
     const action = has(text, locale.action) &&
       !has(text, locale.negativeAction) &&
       !has(text, locale.negativeTests);
-    const review = has(text, locale.review);
-    const issue = has(text, locale.issue);
-    const iteration = has(text, locale.iteration);
     const tests = has(text, locale.tests) && !has(text, locale.negativeTests);
-    const iterativeReview = !hypothetical && !negated && action && review && issue && iteration;
     const requiredVerifications: VerificationKind[] = !hypothetical && tests ? ["test"] : [];
     return {
       locale: locale.locale,
-      iterativeReview,
-      requiresSourceReview: iterativeReview && has(text, locale.source),
       explicitAction: !hypothetical && (action || tests),
       requiredVerifications,
-      evidence: [action && "action", review && "review", issue && "issue", iteration && "iteration", tests && "test"].filter(Boolean) as string[],
-      negated,
+      evidence: [action && "action", tests && "test"].filter(Boolean) as string[],
     };
-  }).filter((item) => item.iterativeReview || item.requiredVerifications.length > 0 || item.explicitAction);
+  }).filter((item) => item.requiredVerifications.length > 0 || item.explicitAction);
   if (candidates.length === 0) return undefined;
   // Multiple conflicting locale interpretations are not a basis for a
   // blocking requirement. Favor a candidate with more concrete signals.
@@ -256,8 +246,7 @@ export function extractInternationalSignals(input: string): InternationalTaskSig
   if (second && first.evidence.length === second.evidence.length) {
     return undefined;
   }
-  const { negated: _negated, ...result } = first;
-  return result;
+  return first;
 }
 
 export interface InternationalNegations {
@@ -443,7 +432,7 @@ export function classifyAgentReport(input: string): {
   const rawClosing = CLOSING_REGEX.test(proseWithoutBlockers) || internationalReport === "completed";
   // When a multi-paragraph report mentions earlier progress ("Step 1: fixed processing")
   // and concludes with a clean final completion paragraph ("All done, task completed."),
-  // treat the concluding statement as closing so completion-gate is never bypassed.
+  // treat the concluding statement as closing.
   const rawParagraphs = input
     .split(/\r?\n\s*\r?\n/)
     .map((p) => normalizeReportText(p))
@@ -469,26 +458,6 @@ export function classifyAgentReport(input: string): {
 }
 
 // Task Contract extraction helpers
-const OPERATIONAL_RESTART_PRE = "(?:service|server|daemon|process|container|app|opencode|system|systemd|docker|pm2|nginx|redis|postgres|mysql|dev|host|worker)";
-const NON_OPERATIONAL_RESTART = `(?<!\\b${OPERATIONAL_RESTART_PRE}\\s+)(?<!/)restart(?!/)(?!\\s+(?:the\\s+)?${OPERATIONAL_RESTART_PRE}\\b)`;
-const UNTIL_LOOP_CLAUSE =
-  "\\buntil\\s+(?:there\\s+(?:are|is)\\s+)?(?:(?:no|zero|0)\\s+(?:(?:more|new|further|remaining)\\s+)?(?:issues?|errors?|bugs?|defects?|findings?|failures?|warnings?|problems?)|all\\s+(?:issues?|errors?|bugs?|defects?|findings?|tests?)|every\\s+(?:issue|error|bug|defect|finding)|(?:everything|it|the\\s+(?:build|suite|code|repo))\\s+(?:is\\s+)?(?:clean|green|passing|fixed|resolved)|(?:clean|green|passing|pass(?:es)?|fixed|resolved|done))\\b";
-const ITERATION = new RegExp(
-  `(?:\\b(?:repeat|${NON_OPERATIONAL_RESTART}|rerun|re-run|again|every\\s+(?:time|round)|each\\s+(?:time|round))\\b|${UNTIL_LOOP_CLAUSE}|(?<!\\p{L})(?:tekrar|yeniden|baştan|her\\s+(?:turda|tura|seferinde|hata|bir\\s+hata)|hata\\s+kalmayana|bulmayana|sıfır\\s+hata)(?!\\p{L}))`,
-  "iu"
-);
-const REVIEW =
-  /(?:\b(?:audit|review|inspect|debug|scan|check|test|pass|iteration|issue|bug|error|defect|fix)\b|(?<!\p{L})(?:denetim|incele|kontrol|debug|test|tur|hata|sorun|düzelt|bulgu)(?!\p{L}))/iu;
-const CONTINUE = new RegExp(
-  `(?:${UNTIL_LOOP_CLAUSE}|\\b(?:${NON_OPERATIONAL_RESTART}|repeat|rerun|re-run|again|each\\s+(?:time|round)|every\\s+(?:time|round))\\b|(?<!\\p{L})(?:tekrar|yeniden|baştan|her\\s+(?:turda|tura|seferinde|hata)|kalmayana|bulmayana)(?!\\p{L}))`,
-  "iu"
-);
-const COMMAND_PROHIBITION_CLAUSE =
-  /\b(?:never|do\s+not|don't|dont|must\s+not|mustn't|should\s+not|shouldn't|avoid)\s+(?:run(?:ning)?|execute|executing|call(?:ing)?|invoke|invoking)\s+[^.!?\n;]+/giu;
-const NEGATED_LOOP =
-  /(?:\b(?:do\s+not|don't|dont|never|without|stop)\s+(?:repeat|restart|rerun|re-run|again)\b|(?<!\p{L})(?:tekrarlama|tekrarlamayın|tekrar\s+etme|tekrar\s+başla(?:t)?ma|yeniden\s+başla(?:t)?ma|baştan\s+başla(?:t)?ma)(?!\p{L}))/iu;
-const SOURCE_REVIEW =
-  /(?:\b(?:full|entire|whole|from\s+scratch|restart)\b[^.!?]{0,70}\b(?:review|inspect|scan|audit|source|code)\b|(?:\b(?:review|inspect|scan)\b|(?<!\p{L})(?:incele|denet|tara)\p{L}*)[^.!?]{0,70}(?:\b(?:again|from\s+the\s+start)\b|(?<!\p{L})(?:baştan|yeniden|tekrar)(?!\p{L}))|(?<!\p{L})(?:baştan|yeniden|tüm|bütün|satır\s+satır)(?!\p{L})[^.!?]{0,70}(?<!\p{L})(?:incele|denet|tara|kod)\p{L}*)/iu;
 const ACTION_REQUEST =
   /\b(?:implement|fix|change|modify|build|develop|resume|continue|write|create|add|update|complete|run|execute|start)\b|(?<!\p{L})(?:yap|yapın|uygula|uygulayın|düzelt|düzeltin|geliştir|geliştirin|devam\s+et|başla|başlayın|ekle|ekleyin|oluştur|tamamla|tamamlayın|yaz|yazın|çalıştır|çalıştırın)(?!\p{L})/iu;
 
@@ -505,15 +474,6 @@ const VERIFICATION_REQUESTS: Array<{
 
 export function isExploratoryPrompt(text: string): boolean {
   return /^\s*(?:(?:should\s+we|would\s+we|could\s+we|what\s+if|do\s+you\s+think\s+we\s+should)\b|(?:sence|acaba|ne\s+olur\s+eğer)(?!\p{L}))/iu.test(text);
-}
-
-function isPureDiagnosticQuestion(text: string): boolean {
-  const trimmed = text.trim();
-  return (
-    trimmed.endsWith("?") &&
-    /^(?:(?:why|what|how|when|where)\b|(?:neden|niye|niçin|nasıl)(?!\p{L}))/iu.test(trimmed) &&
-    !ACTION_REQUEST.test(trimmed)
-  );
 }
 
 /** Strips fenced code blocks, blockquotes, and quoted examples while unwrapping
@@ -579,10 +539,7 @@ export function deniedVerification(text: string, kind: VerificationKind): boolea
 
 export interface AdvisoryTaskSignals {
   explicitAction: boolean;
-  iterativeReview: boolean;
-  requiresSourceReview: boolean;
   requiredVerifications: VerificationKind[];
-  negatedLoop: boolean;
   exploratory: boolean;
   signalLocale?: string;
 }
@@ -590,16 +547,6 @@ export interface AdvisoryTaskSignals {
 export function extractAdvisoryTaskSignals(body: string): AdvisoryTaskSignals {
   const exploratory = isExploratoryPrompt(body);
   const international = extractInternationalSignals(body);
-  const negations = extractInternationalNegations(body);
-  const negatedLoop = NEGATED_LOOP.test(body) || negations.iteration;
-  const positiveBody = body.replace(COMMAND_PROHIBITION_CLAUSE, " ");
-
-  const iterativeReview =
-    !exploratory &&
-    !isPureDiagnosticQuestion(body) &&
-    !negatedLoop &&
-    (international?.iterativeReview === true ||
-      (ITERATION.test(positiveBody) && REVIEW.test(positiveBody) && CONTINUE.test(positiveBody)));
 
   const regexVerifications = VERIFICATION_REQUESTS
     .filter(({ kind, expression }) => expression.test(body) && !deniedVerification(body, kind))
@@ -611,11 +558,8 @@ export function extractAdvisoryTaskSignals(body: string): AdvisoryTaskSignals {
         .filter((kind) => !deniedVerification(body, kind));
 
   return {
-    explicitAction: (!exploratory && ACTION_REQUEST.test(body)) || (international?.explicitAction ?? false) || iterativeReview,
-    iterativeReview,
-    requiresSourceReview: iterativeReview && (SOURCE_REVIEW.test(positiveBody) || international?.requiresSourceReview === true),
+    explicitAction: (!exploratory && ACTION_REQUEST.test(body)) || (international?.explicitAction ?? false),
     requiredVerifications: requestedVerifications,
-    negatedLoop,
     exploratory,
     ...(international?.locale ? { signalLocale: international.locale } : {}),
   };

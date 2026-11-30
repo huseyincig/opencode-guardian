@@ -20,7 +20,6 @@ import { sanitizeMessages, sanitizeObject, sanitizeString } from "../dist/secret
 import { findAllSecretsInCode } from "../dist/rules/no-secrets.js";
 import { destructiveOperationsRule } from "../dist/rules/destructive-operations.js";
 import { noGhostDepsRule } from "../dist/rules/no-ghost-deps.js";
-import { taskCompletionRule } from "../dist/rules/task-completion.js";
 import { circuitBreakerRule } from "../dist/rules/circuit-breaker.js";
 import { noStubsRule } from "../dist/rules/no-stubs.js";
 import { noSilentFailureRule } from "../dist/rules/no-silent-failure.js";
@@ -481,40 +480,6 @@ describe("Debug Sweep Pass-2 — Runtime, Mesh, Shell, Evidence, Preflight, Engi
       ];
       const r3 = await engine.inspect("s-p2-b7", realDir, t3);
       assert.equal(r3.remediationStatus, undefined, "peer wake after completed remediation must not stay stuck in remediationResponse mode");
-
-      // B9: iterative contract with requiresSourceReview + requiredVerifications verifies when Round 2 does source review after Round 1 passing test
-      const engineB9 = new GuardEngine({
-        enabled: true,
-        iterationBudget: 2,
-        remediationBudget: 1,
-        rules: { "task/completion-gate": "error", "integrity/no-unverified-claims": "off" },
-      });
-      const b9_1 = [
-        { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Fix src/a.ts, run tests, and do a full source review again until no errors remain." }] },
-        {
-          info: { id: "a1", role: "assistant" },
-          parts: [
-            { type: "tool", tool: "write", state: { status: "completed", input: { path: "src/a.ts", content: "export const ok = 2;\n" }, output: "ok" } },
-            { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "1 passing", exitCode: 0, metadata: { exit: 0 } } },
-            { type: "text", text: "All done, task completed." },
-          ],
-        },
-      ];
-      const rb9_1 = await engineB9.inspect("s-p2-b9", realDir, b9_1);
-      assert.equal(rb9_1.decision, "block");
-      const b9_2 = [
-        ...b9_1,
-        { info: { id: "rem1", role: "user" }, parts: [{ type: "text", text: rb9_1.combinedRemediationPrompt, synthetic: true }] },
-        {
-          info: { id: "a2", role: "assistant" },
-          parts: [
-            { type: "tool", tool: "read_file", state: { status: "completed", input: { path: "src/a.ts" }, output: "export const ok = 2;\n" } },
-            { type: "text", text: "Reviewed src/a.ts cleanly. All done, task completed." },
-          ],
-        },
-      ];
-      const rb9_2 = await engineB9.inspect("s-p2-b9", realDir, b9_2);
-      assert.equal(rb9_2.remediationStatus, "verified");
     } finally {
       fs.rmSync(baseTmp, { recursive: true, force: true });
     }
@@ -586,7 +551,7 @@ describe("Debug Sweep Pass-2 — Runtime, Mesh, Shell, Evidence, Preflight, Engi
     assert.equal(sanMsgs[0].token_count, 1500);
   });
 
-  test("C-P2-8..C-P2-15: destructive-operations, ghost-deps, task-completion, circuit-breaker, no-stubs, no-silent-failure, no-shortcuts, instruction-fidelity", () => {
+  test("C-P2-8..C-P2-15: destructive-operations, ghost-deps, circuit-breaker, no-stubs, no-silent-failure, no-shortcuts, instruction-fidelity", () => {
     // C-P2-8: guardBypass -nm"msg", -c key="val space", and -am "-n" FP
     for (const bypassCmd of [
       'git commit -nm"fix: skip hooks"',
@@ -621,32 +586,6 @@ describe("Debug Sweep Pass-2 — Runtime, Mesh, Shell, Evidence, Preflight, Engi
         ];
         assert.equal(noGhostDepsRule.inspect({ sessionID: "s-c9", directory: dir, currentTurn: turn, history: turn, ruleConfig: {}, isSubagent: false }).decision, "block", code);
       }
-
-      // C-P2-10: compound probe failure must block; npm run test -> npm test & npx vitest run resolve
-      const compFailTurn = [
-        { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Migrate" }] },
-        {
-          info: { id: "a1", role: "assistant" },
-          parts: [
-            { type: "tool", tool: "bash", state: { status: "completed", input: { command: "test -f package.json && node scripts/migrate.mjs" }, output: "Migration aborted: schema mismatch", exitCode: 1, metadata: { exit: 1 } } },
-            { type: "text", text: "Done." },
-          ],
-        },
-      ];
-      assert.equal(taskCompletionRule.inspect({ sessionID: "s-c10a", directory: dir, currentTurn: compFailTurn, history: compFailTurn, evidence: collectTurnEvidence(compFailTurn, dir), ruleConfig: {}, isSubagent: false }).decision, "block");
-
-      const npmRunToTestTurn = [
-        { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Fix auth" }] },
-        {
-          info: { id: "a1", role: "assistant" },
-          parts: [
-            { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm run test -- tests/auth.test.mjs" }, output: "1 failing", exitCode: 1, metadata: { exit: 1 } } },
-            { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "5 passing", exitCode: 0, metadata: { exit: 0 } } },
-            { type: "text", text: "Task completed." },
-          ],
-        },
-      ];
-      assert.equal(taskCompletionRule.inspect({ sessionID: "s-c10b", directory: dir, currentTurn: npmRunToTestTurn, history: npmRunToTestTurn, evidence: collectTurnEvidence(npmRunToTestTurn, dir), ruleConfig: {}, isSubagent: false }).decision, "pass");
 
       // C-P2-11: circuit-breaker catches compound grep && fail and find -exec fail
       const cbTurn = [

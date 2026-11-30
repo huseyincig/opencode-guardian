@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { guardianCommandReport } from "../dist/commands.js";
-import Guardian, { GUARDIAN_INTERVENTION_CLEAR_RPC_METHOD, GUARDIAN_INTERVENTION_RPC_DEFINITION, GUARDIAN_INTERVENTION_RPC_METHOD, GuardEngine, VerificationSnapshotStore, cacheAgentCapability, classifyAgentReport, clearAllAgentCapabilities, clearGuardianTelemetryConfig as clearGuardianTelemetryConfig_10, clearGuardianTelemetryConfig as clearGuardianTelemetryConfig_6, clearGuardianTelemetryConfig as clearGuardianTelemetryConfig_7, collectTurnEvidence, configureGuardianTelemetry, evaluateAgentMutationProfile, evaluatePreflight, getActiveMeshHandoff, getCachedAgentCapability, getLatestMeshIntervention, guardianEventPath, hasUnfinishedBackgroundTool, isSensitiveKey, isSessionRemediating, isSourceReviewEvidence, loadConfig, noSecretsRule, noUnverifiedClaimsRule, normalizeV2Messages, readGuardianStatus, recordGuardianEvent, recordMeshIntervention, resetMeshStateForTests, resolveEffectiveConfig, resolveV2AgentCapability, sanitizeMessages, sanitizeObject, sanitizeString, sanitizeToolResult, taskCompletionRule } from "../dist/index.js";
+import Guardian, { GUARDIAN_INTERVENTION_CLEAR_RPC_METHOD, GUARDIAN_INTERVENTION_RPC_DEFINITION, GUARDIAN_INTERVENTION_RPC_METHOD, GuardEngine, VerificationSnapshotStore, cacheAgentCapability, classifyAgentReport, clearAllAgentCapabilities, clearGuardianTelemetryConfig as clearGuardianTelemetryConfig_10, clearGuardianTelemetryConfig as clearGuardianTelemetryConfig_6, clearGuardianTelemetryConfig as clearGuardianTelemetryConfig_7, collectTurnEvidence, configureGuardianTelemetry, evaluateAgentMutationProfile, evaluatePreflight, getActiveMeshHandoff, getCachedAgentCapability, getLatestMeshIntervention, guardianEventPath, hasUnfinishedBackgroundTool, isSensitiveKey, isSessionRemediating, loadConfig, noSecretsRule, noUnverifiedClaimsRule, normalizeV2Messages, readGuardianStatus, recordGuardianEvent, recordMeshIntervention, resetMeshStateForTests, resolveEffectiveConfig, resolveV2AgentCapability, sanitizeMessages, sanitizeObject, sanitizeString, sanitizeToolResult } from "../dist/index.js";
 import plugin from "../dist/index.js";
 import * as GuardianIndex from "../dist/index.js";
 import { splitShellStages } from "../dist/shell-risk.js";
@@ -337,11 +337,11 @@ describe("V2 Stage 2a Shell, Fork & Stream Hooks", () => {
     });
     t.after(async () => { emitEvent?.(null); await cleanup?.(); });
 
-    // Establish a TaskContract
+    // Task guidance is no longer injected into model system context
     await promptHook({ sessionID: "s1", prompt: { text: "Implement feature X and run all tests." } });
     const beforeCtx = { system: [] };
     await contextHook({ sessionID: "s1", system: beforeCtx.system });
-    assert.ok(beforeCtx.system.length > 0);
+    assert.deepEqual(beforeCtx.system, [], "context hook must not inject task guidance into system prompt");
 
     // Start idle inspection, then send empty prompt
     emitEvent({ type: "session.idle", data: { sessionID: "s1" } });
@@ -350,7 +350,7 @@ describe("V2 Stage 2a Shell, Fork & Stream Hooks", () => {
 
     const afterCtx = { system: [] };
     await contextHook({ sessionID: "s1", system: afterCtx.system });
-    assert.deepEqual(afterCtx.system, [], "empty prompt must clear stale TaskContract");
+    assert.deepEqual(afterCtx.system, []);
 
     release.resolve([
       { id: "u1", type: "user", text: "Implement feature X." },
@@ -613,35 +613,6 @@ describe("V2 Stage 2a Shell, Fork & Stream Hooks", () => {
     }
   });
 
-  // 10. task/completion-gate "in progress" reply with mutation does NOT falsely verify remediation
-  test("task/completion-gate 'in progress' reply with mutation does not mark remediation verified", async (t) => {
-    const dir = tempProject(t);
-    const engine = new GuardEngine({ enabled: true, rules: { "task/completion-gate": "error" } });
-    const r1 = await engine.inspect("s-inprog", dir, [
-      { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Fix the bug and run the full test suite before finishing." }] },
-      { info: { id: "a1", role: "assistant" }, parts: [
-        { type: "tool", tool: "write", state: { status: "completed", input: { filePath: "src/a.ts", content: "export const x = 0;" } } },
-        { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, metadata: { exitCode: 1 }, output: "1 failed" } },
-        { type: "text", text: "Done." },
-      ] },
-    ]);
-    assert.equal(r1.decision, "block");
-
-    const r2 = await engine.inspect("s-inprog", dir, [
-      { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Fix the bug and run the full test suite before finishing." }] },
-      { info: { id: "a1", role: "assistant" }, parts: [
-        { type: "tool", tool: "write", state: { status: "completed", input: { filePath: "src/a.ts", content: "export const x = 0;" } } },
-        { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, metadata: { exitCode: 1 }, output: "1 failed" } },
-        { type: "text", text: "Done." },
-      ] },
-      { info: { id: "a2", role: "assistant" }, parts: [
-        { type: "tool", tool: "write", state: { status: "completed", input: { filePath: "src/a.ts", content: "export const x = 1;" } } },
-        { type: "text", text: "Working on it, still in progress." },
-      ] },
-    ]);
-    assert.notEqual(r2.remediationStatus, "verified");
-  });
-
   // 11. VerificationSnapshotStore preserving both editIntegrity and fingerprint on same callID
   test("VerificationSnapshotStore preserves both editIntegrity and fingerprint on same callID", (t) => {
     const dir = tempProject(t);
@@ -780,16 +751,6 @@ describe("OpenCode v2.3.x Compatibility", () => {
 
     const report = classifyAgentReport("Build is running in the background.");
     assert.equal(report.isInProgress, true);
-
-    const gate = taskCompletionRule.inspect({
-      sessionID: "s-run",
-      directory: process.cwd(),
-      messages,
-      currentTurn: messages,
-      evidence,
-      ruleConfig: {},
-    });
-    assert.equal(gate.decision, "pass");
   });
 
   test("v2.3.1 Code Mode execute expands metadata.toolCalls and catches metadata.error failures", () => {
@@ -948,8 +909,8 @@ describe("OpenCode v2.3.x Compatibility", () => {
 
     const evidence = collectTurnEvidence(msgs);
     assert.equal(evidence.records.length, 2);
-    assert.equal(isSourceReviewEvidence(evidence.records[0]), false, "directory read must not satisfy source review");
-    assert.equal(isSourceReviewEvidence(evidence.records[1]), true, "file text read must satisfy source review");
+    assert.equal(evidence.records[0]?.status, "success");
+    assert.equal(evidence.records[1]?.status, "success");
   });
 
   test("resolveV2AgentCapability merges agent.list base permissions with session.permissions", async () => {
@@ -2490,9 +2451,7 @@ describe("Session Cancellation & Error Redaction", () => {
       prompt: { text: 'Implement the change, run all tests and review the source.' },
     });
     cacheAgentCapability('deleted', { capability: 'write-allowed', evidence: { reasons: [] } });
-    const before = { system: [] };
-    await contextHook({ sessionID: 'deleted', system: before.system });
-    assert.ok(before.system.length > 0, 'fixture must first establish task guidance');
+    assert.ok(getCachedAgentCapability('deleted'), 'fixture must first cache agent capability');
     emitEvent({ type: 'session.deleted', data: { sessionID: 'deleted' } });
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(getCachedAgentCapability('deleted'), undefined);
@@ -3380,9 +3339,9 @@ describe("Deep Runtime & Config Merge Regressions", () => {
     const engine = new GuardEngine({ enabled: true });
     const editInspect = await engine.inspect("s-edit-fix", "/tmp", editTurn);
     assert.equal(
-      editInspect.results.find((r) => r.ruleId === "task/completion-gate")?.decision,
+      editInspect.decision,
       "pass",
-      "resolved file edit must not block completion-gate as unresolved generic failure"
+      "resolved file edit must pass engine inspection"
     );
 
     // 10b. Multi-stage command where stage 1 is authorized must STILL block unauthorized stage 2
@@ -3711,7 +3670,7 @@ describe("Deep Runtime & Config Merge Regressions", () => {
       fs.rmSync(root, { recursive: true, force: true });
     });
 
-    // Global config locks overrides WITHOUT repeating all 14 built-in rules or explicit preflight.mode
+    // Global config locks overrides WITHOUT repeating all 13 built-in rules or explicit preflight.mode
     fs.writeFileSync(
       path.join(globalDir, "opencode-guardian.json"),
       JSON.stringify({

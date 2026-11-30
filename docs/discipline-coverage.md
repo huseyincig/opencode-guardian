@@ -1,6 +1,6 @@
 # Engine discipline coverage and evidence boundaries
 
-Guardian v0.18.8 targets pure OpenCode V2 (`>=2.3.0`, verified through `v2.4.1`). It keeps the existing fourteen rule IDs and remediation budgets, runs pre-idle inspection directly inside `session.hook("experimental.idle")` so subagents remediate before emitting `<background-result>`, adds the typed `./rpc` export, `shell.hook("create.before")` preflight (`"critical"` and `"strict"` modes), provider-agnostic dynamic MCP inspection, global config security floor protection (`allowProjectOverrides: false`), Universal V2 Plugin Mesh Bridge (`src/bridge.ts`), and external per-project state isolation, and adds no runtime dependencies or installed skills. (OpenCode V1 support ended in `v0.14.0`.)
+Guardian targets pure OpenCode V2 (`>=2.3.0`, verified through `v2.4.3`). It enforces thirteen deterministic rule IDs (legacy `"task/completion-gate"` entries in existing configs are safely ignored), runs pre-idle inspection directly inside `session.hook("experimental.idle")` so subagents remediate before emitting `<background-result>`, provides the typed `./rpc` export, `shell.hook("create.before")` preflight (`"critical"` and `"strict"` modes), provider-agnostic dynamic MCP inspection, global config security floor protection (`allowProjectOverrides: false`), Universal V2 Plugin Mesh Bridge (`src/bridge.ts`), and external per-project state isolation, and adds no runtime dependencies or installed skills. (OpenCode V1 support ended in `v0.14.0`.)
 
 ## Evidence
 
@@ -33,7 +33,6 @@ The output parser supports selected observed formats, not all runner versions. N
 | `manifest/no-ghost-deps` | Runtime dev-only imports are advisory; strict production mode is available. | File roles use conventions, not complete bundler/reachability analysis. Type-only imports and test/build tooling retain exceptions. |
 | `runtime/circuit-breaker` | Explicit user cancellations do not count as repeated execution faults. Live text/reasoning checks honor `error`, `warn`, and `off`, in string or object form. | Repetition detection is heuristic: intentional repetition can trigger it. The bounded window supports periods up to 512 UTF-16 code units and excludes short quoted numeric/hex fixtures. A stop request is not proof of interruption or token savings. Rejected stop calls retry on later growth at most three times; an ambiguous timeout suppresses overlapping retries. V2 cannot cancel an already issued host call. |
 | `task/instruction-fidelity` | Narrow English/Turkish research-only constraints are checked against observed mutations, installs and pushes. | Post-turn detection cannot undo a completed write. Other phrasings/languages are not claimed as universally understood. |
-| `task/completion-gate` | Required zero-test/skipped-only/conflicting runs do not count as passing. Subagents reporting in-progress turns or intermediate updates without claiming completion are protected from false-positive completion gate blocking. | No automatic assertion that source inspection covered an entire repository. |
 
 ## Edit observations and safety
 
@@ -62,9 +61,9 @@ Default production-dependency findings are advisory, including when the rule sev
 
 ## Evaluation
 
-`tests/rules-discipline.test.mjs` includes a balanced baseline exercising one violation and one legitimate-negative case for each of the fourteen rules: 28 labeled cases, plus a corpus-completeness check. Focused suites add format, cancellation, symlink, empty-write, authorization and lexical adversarial cases. This small synthetic corpus is a regression baseline, not a real-world accuracy estimate. It does not justify equal precision/recall across disciplines or languages.
+`tests/rules-discipline.test.mjs` includes a balanced baseline exercising one violation and one legitimate-negative case for each of the thirteen rules: 26 labeled cases, plus a corpus-completeness check. Focused suites add format, cancellation, symlink, empty-write, authorization and lexical adversarial cases. This small synthetic corpus is a regression baseline, not a real-world accuracy estimate. It does not justify equal precision/recall across disciplines or languages.
 
 Validation commands: `npm run verify` (`typecheck:strict`, `lint`, `test`, `check-docs`), `node sandbox/smoke-test.mjs`, `node sandbox/comprehensive-test.mjs`, `node sandbox/v2-live-acceptance.mjs`. A fresh automated run and simulated host callbacks are distinct from loading a real pinned OpenCode host or visually exercising its TUI.
 
-Observed on 2026-11-29 for **v0.18.8**: **993 / 993 tests passed** across 26 domain test files (`83` suites), zero failed, cancelled or skipped; standard and strict TypeScript checks and Oxlint (`0 warnings, 0 errors` on 78 files) passed. The isolated smoke scenario, all **21 / 21** comprehensive sandbox scenarios, **10 / 10** live OpenCode `v2.4.1` + Bun `1.4.4` acceptance checks, live OpenCode `v2.4.1` pre-idle interception proof, live replay across active multi-agent V2 sessions in `opencode.db`, and **21 / 21** live real-LLM scenarios (all 14 rules + preflight + secret redaction + combined batching) passed.
+Observed on 2026-11-30 (`v0.19.0`): **894 / 894 tests passed** across 26 domain test files (`80` suites), zero failed, cancelled or skipped; standard and strict TypeScript checks and Oxlint (`0 warnings, 0 errors` on 76 files) passed. The isolated smoke scenario, all **21 / 21** comprehensive sandbox scenarios, and **10 / 10** live OpenCode V2 + Bun `1.4.4` acceptance checks passed.
 

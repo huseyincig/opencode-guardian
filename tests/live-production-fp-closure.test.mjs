@@ -5,7 +5,6 @@ import { collectTurnEvidence } from "../dist/evidence.js";
 import { noUnverifiedClaimsRule } from "../dist/rules/no-unverified-claims.js";
 import { noShortcutsRule } from "../dist/rules/no-shortcuts.js";
 import { noCheatRule } from "../dist/rules/no-cheat.js";
-import { taskCompletionRule } from "../dist/rules/task-completion.js";
 import { deniedVerification } from "../dist/locale-intents.js";
 
 function makeTurn(userText, parts, directory = process.cwd()) {
@@ -143,37 +142,6 @@ describe("Live Production False-Positive Closure (opencode.db v0.18.4 replay)", 
     ]);
     const res2 = await noCheatRule.inspect(unbalanced);
     assert.ok(res2.findings.some((f) => f.pattern === "conditional assertion"));
-  });
-
-  test("task-completion accepts compound read-only existence probes (`ls -d`) and retried `todowrite` success", async () => {
-    const turn = makeTurn("Verify patches removed and update todos", [
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: {
-            command: "cd . && grep -n -i 'patches' README.md || echo CLEAN; git status --porcelain; ls -d patches screenshot",
-          },
-          output: "CLEAN\nls: cannot access 'patches': No such file or directory",
-          metadata: { exit: 2 },
-        },
-      },
-      {
-        type: "tool",
-        tool: "todowrite",
-        state: { status: "error", input: { todos: [1, 2, 3, 4, 5, 6, 7, 8, 9] }, error: "limit 8" },
-      },
-      {
-        type: "tool",
-        tool: "todowrite",
-        state: { status: "completed", input: { todos: [1, 2, 3, 4, 5, 6, 7, 8] }, output: "ok" },
-      },
-      { type: "text", text: "Silme doğrulandı ve görev listesi güncellendi." },
-    ]);
-    const res = await taskCompletionRule.inspect(turn);
-    assert.equal(res.decision, "pass");
-    assert.equal(res.findings.length, 0);
   });
 
   test("no-unverified-claims respects manager verification delegation and honest unverified disclosure without allowing fake test-pass lies", async () => {
@@ -398,7 +366,7 @@ describe("Live Production False-Positive Closure (opencode.db v0.18.4 replay)", 
     assert.equal(mgrRes.findings.length, 0);
   });
 
-  test("no-cheat allows guard-clause continue loop assertions, no-shortcuts allows neutral placeholder fixture prose, and task-completion resolves tool retries and policy refusals", async () => {
+  test("no-cheat allows guard-clause continue loop assertions and no-shortcuts allows neutral placeholder fixture prose", async () => {
     const guardLoop = makeTurn("Add role kinds tests", [
       {
         type: "tool",
@@ -421,86 +389,5 @@ describe("Live Production False-Positive Closure (opencode.db v0.18.4 replay)", 
       { type: "text", text: "449 satır nötr placeholder’a çevrildi; üçüncü taraf marka adları temizlendi." },
     ]);
     assert.equal((await noShortcutsRule.inspect(neutralPlaceholder)).findings.length, 0);
-
-    const policyAndRetryTurn = makeTurn("Delegate fix", [
-      {
-        type: "tool",
-        tool: "edit",
-        state: {
-          status: "error",
-          input: { filePath: "src/a.ts", oldString: "a", newString: "b" },
-          error: "[policy] the primary manager session is a coordinator and cannot write src/a.ts directly; delegate this write to a worker.",
-        },
-      },
-      {
-        type: "tool",
-        tool: "subagent",
-        state: {
-          status: "error",
-          input: { prompt: "fix src/a.ts" },
-          error: 'invalid arguments for tool "subagent": - agent: missing key',
-        },
-      },
-      {
-        type: "tool",
-        tool: "subagent",
-        state: {
-          status: "completed",
-          input: { agent: "coder", prompt: "fix src/a.ts" },
-          output: "Delegated.",
-        },
-      },
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "error",
-          input: { command: "grep -rn foo src/" },
-          error: "do not search code by running grep/rg in shell — use the grep tool instead",
-        },
-      },
-      {
-        type: "tool",
-        tool: "grep",
-        state: {
-          status: "completed",
-          input: { pattern: "foo", path: "src" },
-          output: "src/a.ts:1:foo",
-        },
-      },
-      { type: "text", text: "Delegated to worker and verified search." },
-    ]);
-    const tcRes = await taskCompletionRule.inspect(policyAndRetryTurn);
-    assert.equal(tcRes.decision, "pass");
-    assert.equal(tcRes.findings.length, 0);
-
-    // `npm run check` failing then succeeding via `cd <sameDir> && npm run check` resolves cleanly
-    const cwdDir = process.cwd();
-    const checkRetryTurn = makeTurn("Run full check", [
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: { command: "npm run check", cwd: cwdDir },
-          output: "1 failing test",
-          metadata: { exit: 1 },
-        },
-      },
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: { command: `cd ${cwdDir} && npm run check` },
-          output: "all checks passed",
-          metadata: { exit: 0 },
-        },
-      },
-      { type: "text", text: "Full check now passes." },
-    ], cwdDir);
-    const checkRetryRes = await taskCompletionRule.inspect(checkRetryTurn);
-    assert.equal(checkRetryRes.decision, "pass");
-    assert.equal(checkRetryRes.findings.length, 0);
   });
 });

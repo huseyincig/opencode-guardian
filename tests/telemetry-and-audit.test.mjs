@@ -205,9 +205,9 @@ describe("Privacy-Safe Audit Log & Rotation", () => {
         { ruleId: "integrity/no-silent-failure", pattern: SECRET,
           messageSnippet: SECRET, description: SECRET },
       ] },
-      { ruleId: "task/completion-gate", decision: "block", findings: [
-        { ruleId: "task/completion-gate",
-          pattern: "iteration ended after a change without a new review",
+      { ruleId: "task/instruction-fidelity", decision: "block", findings: [
+        { ruleId: "task/instruction-fidelity",
+          pattern: "current instruction overridden",
           messageSnippet: SECRET, description: SECRET },
       ] },
       { ruleId: "quality/no-shortcuts", decision: "pass", findings: [
@@ -219,7 +219,7 @@ describe("Privacy-Safe Audit Log & Rotation", () => {
     assert.deepEqual(reasons, [
       { rule: "integrity/no-silent-failure", code: "masked-verification-failure" },
       { rule: "integrity/no-silent-failure", code: "swallowed-error" },
-      { rule: "task/completion-gate", code: "missing-follow-up-review" },
+      { rule: "task/instruction-fidelity", code: "current-instruction-overridden" },
       { rule: "quality/no-shortcuts", code: "code-placeholder" },
     ]);
     assert.ok(!JSON.stringify(reasons).includes(SECRET));

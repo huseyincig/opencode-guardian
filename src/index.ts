@@ -4,8 +4,6 @@ import path from "node:path";
 import type { Plugin as OpenCodeV2 } from "@opencode/plugin";
 import { GuardEngine, loadConfig, resolveEffectiveConfig, type EngineExecutionResult } from "./engine.js";
 import type { MessagePart, PreflightMode, SessionMessage } from "./types.js";
-import { extractTaskContract, taskGuidance } from "./task-contract.js";
-import type { TaskContract } from "./task-contract.js";
 import { evaluatePreflight, extractToolAction, GuardianPreflightError, isShellExecutionTool, isFileMutationTool, isProcessStartTool } from "./preflight.js";
 import { configureGuardianTelemetry, readGuardianStatus, recordGuardianEvent, recordGuardianRedaction, sessionFingerprint } from "./telemetry.js";
 import { guardianResetReport } from "./commands.js";
@@ -93,8 +91,6 @@ export * from "./edit-integrity.js";
 export * from "./state.js";
 export * from "./task-contract.js";
 export * from "./locale-intents.js";
-export * from "./task-policy.js";
-export * from "./rules/task-completion.js";
 export * from "./rules/instruction-fidelity.js";
 export * from "./prose.js";
 export * from "./preflight.js";
@@ -2024,16 +2020,6 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
     }
     return typeof rec.kind === "string" && rec.kind.length > 0 ? rec.kind : undefined;
   };
-  const contracts = new Map<string, TaskContract>();
-  const setSessionContract = (sessionID: string, contract: TaskContract): void => {
-    contracts.delete(sessionID);
-    contracts.set(sessionID, contract);
-    while (contracts.size > 512) {
-      const oldest = contracts.keys().next().value;
-      if (oldest === undefined) break;
-      contracts.delete(oldest);
-    }
-  };
   const foregroundHandoffs = new Map<string, Map<string, number>>();
   const registrations: Array<{ dispose(): Promise<void> | void }> = [];
   const interventionSnapshots = new Map<string, { payload: GuardianToastPayload; expiresAt: number }>();
@@ -2219,8 +2205,6 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
               }
             }
             fetchedNormalizedMessages = normalized;
-            const contract = extractTaskContract(normalized, sessionID);
-            if (contract && !idleSignal.aborted) setSessionContract(sessionID, contract);
             return normalized;
           },
           async (text) => {
@@ -3094,7 +3078,7 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
         }
         recentPreIdleCompletedAt.delete(event.sessionID);
         if (
-          (idleQueue.has(event.sessionID) || preIdleControllers.has(event.sessionID)) &&
+          idleQueue.has(event.sessionID) &&
           typeof event.messageID === "string" &&
           event.messageID.length > 0
         ) {
@@ -3113,21 +3097,12 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
         invalidateActiveMeshHandoff(event.sessionID);
         clearMeshIntervention(event.sessionID, "opencode-guardian");
         foregroundHandoffs.delete(event.sessionID);
-        contracts.delete(event.sessionID);
         pruneStaleBackgroundJobs(event.sessionID);
         if (!sessionBackgroundJobs.has(event.sessionID)) {
           backgroundSessions.delete(event.sessionID);
         }
         toastNotifier[INTERVENTION_TRACKER]?.noteHumanPrompt(event.sessionID);
         verificationStore.beginTurn(event.sessionID);
-
-        const text = typeof event.prompt?.text === "string" ? event.prompt.text : "";
-        if (!text) return;
-        const contract = extractTaskContract([{
-          info: { id: event.messageID, role: "user" },
-          parts: [{ type: "text", text }],
-        }], event.sessionID);
-        if (contract) setSessionContract(event.sessionID, contract);
       });
       if (!promptRegistration || typeof promptRegistration.dispose !== "function") {
         throw new Error("V2 prompt hook did not return a valid registration.");
@@ -3179,14 +3154,7 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
       };
 
       const contextRegistration = await context.session.hook("context", async (event) => {
-        const runtime = await sanitizeV2ModelRequest(event);
-        if (!runtime || runtime.config.enabled === false) return;
-        const contract = contracts.get(event.sessionID);
-        if (!contract) return;
-        const guidance = taskGuidance(contract);
-        if (guidance && Array.isArray(event.system) && !event.system.some((part) => part.text === guidance)) {
-          event.system.push({ type: "text", text: guidance, metadata: { "opencode-guardian": true } });
-        }
+        await sanitizeV2ModelRequest(event);
       });
       if (!contextRegistration || typeof contextRegistration.dispose !== "function") {
         throw new Error("V2 context hook did not return a valid registration.");
@@ -3314,7 +3282,6 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
       await Promise.allSettled(taskRegistrations.map((registration) =>
         Promise.resolve().then(() => registration.dispose())
       ));
-      contracts.clear();
       recordGuardianEvent({ kind: "inspection-error" }, directory);
       if (sanitizerOpts || auxiliaryRegistrationStarted) {
         controller.abort();
@@ -3414,7 +3381,6 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
             verificationStore.forget(deletedSessionID);
             backgroundSessions.delete(deletedSessionID);
             sessionBackgroundJobs.delete(deletedSessionID);
-            contracts.delete(deletedSessionID);
             foregroundHandoffs.delete(deletedSessionID);
             clearAgentCapability(deletedSessionID);
             forgetMeshSession(deletedSessionID);
@@ -3479,7 +3445,6 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
             verificationStore.forget(movedSessionID);
             backgroundSessions.delete(movedSessionID);
             sessionBackgroundJobs.delete(movedSessionID);
-            contracts.delete(movedSessionID);
             foregroundHandoffs.delete(movedSessionID);
             clearAgentCapability(movedSessionID);
             forgetGuardianProvenance(movedSessionID);
@@ -3733,7 +3698,6 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
       releaseRemediationLeaseForSession(sessionID, instanceId);
     }
     preInspectionLeases.clear();
-    contracts.clear();
     verificationStore.clear();
     foregroundHandoffs.clear();
     backgroundSessions.clear();

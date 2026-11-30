@@ -10,7 +10,7 @@ import {
   extractToolCommand,
   splitFilePatches,
 } from "../tool-input.js";
-import { isVerificationFailureMask } from "../evidence.js";
+import { isVerificationFailureMask, splitTopLevelShellSegments } from "../evidence.js";
 import { literalShellScripts, literalWindowsShellScripts } from "../shell-risk.js";
 import { maskCodeLiterals } from "../code-context.js";
 
@@ -41,19 +41,135 @@ const FALLBACK_HANDLERS = [
   new RegExp(`\\.catch\\s*\\(\\s*(?:\\([^)]*\\)|[A-Za-z_$][\\w$]*)\\s*=>\\s*(?:${CONSTANT_FALLBACK}|\\{\\s*return\\s+${CONSTANT_FALLBACK}\\s*;?\\s*\\})\\s*\\)`, "m"),
 ];
 
-/** Small shell lexical view. Single quotes are literal; double quotes still
- * execute substitutions. This is deliberately not a general shell evaluator. */
+/** Parse a shell heredoc delimiter word (handling `<<EOF`, `<<'EOF'`, `<<"EOF"`, `<<\EOF`,
+ * `<<E'O'F`, `<<-EOF`, etc.). Returns the unquoted delimiter, whether any character was quoted/escaped
+ * (which disables expansion inside the heredoc body), and the consumed length after `<<`. */
+function parseHeredocDelimiter(
+  rest: string
+): { delimiter: string; stripTabs: boolean; quoted: boolean; consumed: number } | undefined {
+  let idx = 0;
+  let stripTabs = false;
+  if (rest[idx] === "-") {
+    stripTabs = true;
+    idx++;
+  }
+  while (idx < rest.length && (rest[idx] === " " || rest[idx] === "\t")) idx++;
+  const startWord = idx;
+  let delimiter = "";
+  let quoted = false;
+  while (idx < rest.length) {
+    const c = rest[idx]!;
+    if (/[\s;&|<>()\r\n]/.test(c)) break;
+    if (c === "'") {
+      quoted = true;
+      const close = rest.indexOf("'", idx + 1);
+      if (close < 0) return undefined;
+      delimiter += rest.slice(idx + 1, close);
+      idx = close + 1;
+      continue;
+    }
+    if (c === '"') {
+      quoted = true;
+      idx++;
+      while (idx < rest.length && rest[idx] !== '"') {
+        if (rest[idx] === "\\" && idx + 1 < rest.length) {
+          delimiter += rest[idx + 1]!;
+          idx += 2;
+        } else {
+          delimiter += rest[idx]!;
+          idx++;
+        }
+      }
+      if (idx >= rest.length) return undefined;
+      idx++;
+      continue;
+    }
+    if (c === "\\") {
+      quoted = true;
+      if (idx + 1 >= rest.length) return undefined;
+      delimiter += rest[idx + 1]!;
+      idx += 2;
+      continue;
+    }
+    delimiter += c;
+    idx++;
+  }
+  if (!delimiter || idx === startWord) return undefined;
+  return { delimiter, stripTabs, quoted, consumed: idx };
+}
+
+/** Extract live `$(...)` and backtick command substitutions from an unquoted heredoc body. */
+function collectUnquotedBodySubstitutions(body: string, hidden: string[], executed: string[]): void {
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === "\\") { i++; continue; }
+    if (ch === "`" || (body.startsWith("$(", i) && !body.startsWith("$((", i))) {
+      const backtick = ch === "`";
+      const start = i + (backtick ? 1 : 2);
+      let end = start;
+      let depth = 1;
+      let innerQuote = "";
+      for (; end < body.length; end++) {
+        const c = body[end];
+        if (c === "\\") { end++; continue; }
+        if (backtick && c === "`") break;
+        if (c === "'" || c === '"') {
+          if (!innerQuote) innerQuote = c;
+          else if (innerQuote === c) innerQuote = "";
+          continue;
+        }
+        if (!backtick && !innerQuote) {
+          if (c === "(") depth++;
+          if (c === ")" && --depth === 0) break;
+        }
+      }
+      if (end >= body.length) break;
+      const inner = body.slice(start, end);
+      executed.push(inner);
+      hidden.push(inner);
+      i = end;
+    }
+  }
+}
+
+/** Small shell lexical view. Single quotes and quoted heredoc bodies are literal data;
+ * double quotes and unquoted heredocs still execute substitutions. This is deliberately not a general shell evaluator. */
 function shellVerificationViews(command: string): { code: string; hidden: string[]; executed: string[] } {
   const output = command.split("");
   const hidden: string[] = [];
   const executed: string[] = [];
   let quote: "" | "'" | "$'" | '"' = "";
   let segmentStart = 0;
+  const pendingHeredocs: Array<{ delimiter: string; stripTabs: boolean; quoted: boolean }> = [];
   const blank = (start: number, end: number) => {
     for (let at = start; at < end; at++) if (command[at] !== "\n") output[at] = " ";
   };
   for (let i = 0; i < command.length; i++) {
     const ch = command[i];
+    if (ch === "\n" && !quote && pendingHeredocs.length > 0) {
+      let cursor = i + 1;
+      while (pendingHeredocs.length > 0 && cursor <= command.length) {
+        const current = pendingHeredocs.shift()!;
+        const bodyStart = cursor;
+        let bodyEnd = cursor;
+        while (cursor < command.length) {
+          const lineEnd = command.indexOf("\n", cursor);
+          const endOfLine = lineEnd < 0 ? command.length : lineEnd;
+          const rawLine = command.slice(cursor, endOfLine).replace(/\r$/, "");
+          const comparable = current.stripTabs ? rawLine.replace(/^\t+/, "") : rawLine;
+          blank(cursor, endOfLine);
+          cursor = lineEnd < 0 ? command.length : lineEnd + 1;
+          if (comparable === current.delimiter) break;
+          bodyEnd = endOfLine;
+        }
+        if (!current.quoted && bodyEnd > bodyStart) {
+          collectUnquotedBodySubstitutions(command.slice(bodyStart, bodyEnd), hidden, executed);
+        }
+      }
+      i = cursor - 1;
+      segmentStart = cursor;
+      continue;
+    }
     if (ch === "\\" && quote !== "'") { blank(i, i + 2); i++; continue; }
     if (quote === "'" || quote === "$'") {
       if (ch === "'") quote = "";
@@ -67,6 +183,37 @@ function shellVerificationViews(command: string): { code: string; hidden: string
     }
     if (ch === "'" && !quote) { quote = "'"; blank(i, i + 1); continue; }
     if (ch === '"') { quote = quote ? "" : '"'; blank(i, i + 1); continue; }
+    // Skip arithmetic expressions `$(( ... ))` and `(( ... ))` so bitwise `<<` is never misparsed as a heredoc.
+    if (!quote && (command.startsWith("$((", i) || command.startsWith("((", i))) {
+      const start = i + (command.startsWith("$((", i) ? 3 : 2);
+      let end = start;
+      let depth = 1;
+      for (; end < command.length - 1; end++) {
+        if (command[end] === "(" && command[end + 1] === "(") { depth++; end++; continue; }
+        if (command[end] === ")" && command[end + 1] === ")") {
+          if (--depth === 0) { end++; break; }
+          end++;
+        }
+      }
+      if (depth === 0) {
+        blank(i, end + 1);
+        i = end;
+        continue;
+      }
+    }
+    if (!quote && ch === "<" && command[i + 1] === "<" && command[i + 2] !== "<") {
+      const parsed = parseHeredocDelimiter(command.slice(i + 2));
+      if (parsed) {
+        pendingHeredocs.push({
+          delimiter: parsed.delimiter,
+          stripTabs: parsed.stripTabs,
+          quoted: parsed.quoted,
+        });
+        blank(i, i + 2 + parsed.consumed);
+        i += 2 + parsed.consumed - 1;
+        continue;
+      }
+    }
     if (ch === "`" || command.startsWith("$(", i) && !command.startsWith("$((", i)) {
       const backtick = ch === "`";
       const start = i + (backtick ? 1 : 2);
@@ -109,10 +256,118 @@ function shellVerificationViews(command: string): { code: string; hidden: string
   return { code: output.join(""), hidden, executed };
 }
 
+/** True ONLY when a single shell segment invokes `tsc` strictly targeting an ephemeral scratch `--outDir`
+ * (`/tmp/opencode/...` or `.tmp/...`) with NO `--noEmit`, NO `--outFile`, NO multiple conflicting `--outDir`s,
+ * and NO quote/traversal tricks. */
+function isEphemeralScratchTscSegment(
+  rawSeg: string,
+  localVars: ReadonlyMap<string, string>
+): boolean {
+  const trimmed = rawSeg.trim();
+  if (!trimmed) return false;
+  // Must be a tsc invocation (with optional env prefix and npx/pnpm exec/bunx/yarn exec).
+  if (
+    !/^(?:[A-Za-z_]\w*=\S+\s+)*(?:(?:npx|pnpm\s+exec|bunx|yarn\s+exec)\s+)?(?:[^\s]*\/)?tsc(?:\s|$)/i.test(
+      trimmed
+    )
+  ) {
+    return false;
+  }
+  // Never exempt `--noEmit` or `--outFile` (even if quoted like `"--noEmit"`).
+  if (/["']?--noEmit["']?(?=\s|$|=)|["']?--outFile["']?(?=\s|$|=)/i.test(trimmed)) return false;
+
+  const totalOutDirFlags = (trimmed.match(/["']?--outDir["']?(?=\s|=|$)/gi) ?? []).length;
+  const outDirMatches = [
+    ...trimmed.matchAll(/--outDir(?:\s+|=)("([^"\r\n]+)"|'([^'\r\n]+)'|([^\s;&|\r\n]+))/gi),
+  ];
+  if (totalOutDirFlags === 0 || outDirMatches.length !== totalOutDirFlags) return false;
+
+  return outDirMatches.every((m) => {
+    const fullTok = m[1] ?? "";
+    const isSingleQuoted = fullTok.startsWith("'") && fullTok.endsWith("'");
+    const isDoubleQuoted = fullTok.startsWith('"') && fullTok.endsWith('"');
+    let resolved = isSingleQuoted || isDoubleQuoted ? fullTok.slice(1, -1) : fullTok;
+    // Reject embedded quotes/backslashes/whitespace inside the token (prevents `.'.'` traversal).
+    if (/['"\\\s]/.test(resolved)) return false;
+    if (!isSingleQuoted && resolved.includes("$")) {
+      resolved = resolved.replace(
+        /\$\{([A-Za-z_]\w*)\}|\$([A-Za-z_]\w*)/g,
+        (full, a?: string, b?: string) => {
+          const key = a ?? b ?? "";
+          return localVars.get(key) ?? full;
+        }
+      );
+    }
+    if (resolved.includes("$") || /['"\\\s*?[\]{}~]/.test(resolved)) return false;
+    const norm = resolved.replace(/\\/g, "/").replace(/^\.\//, "");
+    let subpath: string | undefined;
+    if (norm.startsWith("/tmp/opencode/")) {
+      subpath = norm.slice("/tmp/opencode/".length);
+    } else if (norm.startsWith(".tmp/")) {
+      subpath = norm.slice(".tmp/".length);
+    } else {
+      return false;
+    }
+    if (!subpath) return false;
+    const segments = subpath.replace(/\/+$/, "").split("/");
+    return segments.length > 0 && segments.every((s) => s.length > 0 && s !== "." && s !== "..");
+  });
+}
+
+/** Rewrite ONLY unconditional/verified ephemeral scratch `tsc --outDir` segments to `true` in a
+ * sequential, control-flow-aware pass (preserving exact operators and all real verification segments). */
+function stripEphemeralScratchTsc(codeView: string, rawCommand: string): string {
+  const rawSegments = splitTopLevelShellSegments(rawCommand);
+  const codeSegments = splitTopLevelShellSegments(codeView);
+  if (rawSegments.length !== codeSegments.length) return codeView;
+
+  const localVars = new Map<string, string>();
+  let prevSep: string | undefined = undefined;
+  const rebuilt: string[] = [];
+
+  for (let i = 0; i < rawSegments.length; i++) {
+    const rawSeg = rawSegments[i]!;
+    const codeSeg = codeSegments[i]!;
+    const rawText = rawSeg.text.trim();
+    const nextSep = rawSeg.followedBy;
+    const isUnconditional =
+      (prevSep === undefined || prevSep === ";" || prevSep === "\n") &&
+      (nextSep === undefined || nextSep === ";" || nextSep === "\n");
+    prevSep = nextSep;
+
+    let outText = codeSeg.text;
+    const assign = /^([A-Za-z_]\w*)=(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s;&|\r\n]*))$/.exec(rawText);
+    if (assign?.[1]) {
+      const val = assign[2] ?? assign[3] ?? assign[4] ?? "";
+      if (isUnconditional && val && !/[\s$'"`\\*?[\]{}~]/.test(val)) {
+        localVars.set(assign[1], val);
+      } else {
+        localVars.delete(assign[1]);
+      }
+    } else if (
+      /\b(?:declare|typeset|local|export|unset|read|eval|source)\b|\bprintf\s+-v\b|[A-Za-z_]\w*\+?=/.test(
+        rawText
+      ) &&
+      !isEphemeralScratchTscSegment(rawText, localVars)
+    ) {
+      localVars.clear();
+    } else if (isEphemeralScratchTscSegment(rawText, localVars)) {
+      outText = "true";
+    }
+
+    rebuilt.push(outText);
+    if (codeSeg.followedBy) {
+      rebuilt.push(codeSeg.followedBy === "\n" ? "\n" : ` ${codeSeg.followedBy} `);
+    }
+  }
+  return rebuilt.join("");
+}
+
 function verificationMask(command: string, depth = 0): boolean {
   if (depth > 8) return false;
   const views = shellVerificationViews(command);
-  if (isVerificationFailureMask(views.code)) return true;
+  const effectiveCode = stripEphemeralScratchTsc(views.code, command);
+  if (isVerificationFailureMask(effectiveCode)) return true;
   if (
     [...literalShellScripts(command), ...literalWindowsShellScripts(command)].some((script) =>
       verificationMask(script, depth + 1)
@@ -121,7 +376,7 @@ function verificationMask(command: string, depth = 0): boolean {
     return true;
   }
   return views.hidden.some((inner) => {
-    const view = shellVerificationViews(inner).code;
+    const view = stripEphemeralScratchTsc(shellVerificationViews(inner).code, inner);
     return MASKED_VERIFICATION.test(view) && !EXPLORATORY_VERIFICATION.test(view);
   }) || views.executed.some((inner) => verificationMask(inner, depth + 1));
 }

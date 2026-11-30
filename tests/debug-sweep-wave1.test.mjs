@@ -545,59 +545,22 @@ describe("Debug Sweep Wave 1 — Runtime, Pre-Idle, Mesh, Evidence, Shell, Contr
     assert.equal(locked.telemetry?.level, "all");
   });
 
-  test("B6 + B7 + B8 + B9: engine iterative-budget unrelated blocks, mid-remediation peer-wake, path normalization, and multi-verification remediation", async () => {
+  test("B7 + B8: mid-remediation peer-wake preserves active remediation and relative-vs-absolute path normalization verifies fixes", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guardian-b69-"));
     try {
-      // B6: exhausted iterationBudget must NOT drop unrelated blocking rules (e.g. integrity/no-stubs)
-      const engineB6 = new GuardEngine({
-        enabled: true,
-        iterationBudget: 1,
-        remediationBudget: 1,
-        rules: {
-          "task/completion-gate": "error",
-          "integrity/no-stubs": "error",
-          "integrity/no-unverified-claims": "off",
-        },
-      });
-      const turn1 = [
-        { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Review src/a.ts and fix bugs until no errors remain." }] },
-        {
-          info: { id: "a1", role: "assistant" },
-          parts: [
-            { type: "tool", tool: "write", state: { status: "completed", input: { path: "src/a.ts", content: "export const a = 1;\n" }, output: "ok" } },
-            { type: "text", text: "All done, task completed." },
-          ],
-        },
-      ];
-      const r1 = await engineB6.inspect("s-b6", dir, turn1);
-      assert.equal(r1.decision, "block");
-      const turn2 = [
-        ...turn1,
-        { info: { id: "rem1", role: "user" }, parts: [{ type: "text", text: r1.combinedRemediationPrompt, synthetic: true }] },
-        {
-          info: { id: "a2", role: "assistant" },
-          parts: [
-            { type: "tool", tool: "write", state: { status: "completed", input: { path: "src/b.ts", content: "export function todo() { throw new NotImplementedError(); }\n" }, output: "ok" } },
-            { type: "text", text: "All done, task completed." },
-          ],
-        },
-      ];
-      const r2 = await engineB6.inspect("s-b6", dir, turn2);
-      assert.equal(r2.decision, "block", "unrelated integrity/no-stubs must still block after iterationBudget exhaustion");
-
-      // B7: peer-wake mid-remediation must NOT drop active remediation or task contract
+      // B7: peer-wake mid-remediation must NOT drop active remediation
       const engineB7 = new GuardEngine({
         enabled: true,
         remediationBudget: 1,
-        rules: { "task/completion-gate": "error", "integrity/no-unverified-claims": "off" },
+        rules: { "integrity/no-stubs": "error", "integrity/no-unverified-claims": "off" },
       });
       const t7_1 = [
-        { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Fix src/a.ts and run the tests." }] },
+        { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Implement src/a.ts." }] },
         {
           info: { id: "a1", role: "assistant" },
           parts: [
-            { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "1 failing", exitCode: 1, metadata: { exit: 1 } } },
-            { type: "text", text: "All done, task completed." },
+            { type: "tool", tool: "write", state: { status: "completed", input: { path: "src/a.ts", content: "export function run() { throw new NotImplementedError(); }\n" }, output: "ok" } },
+            { type: "text", text: "All done." },
           ],
         },
       ];
@@ -607,10 +570,10 @@ describe("Debug Sweep Wave 1 — Runtime, Pre-Idle, Mesh, Evidence, Shell, Contr
         ...t7_1,
         { info: { id: "rem1", role: "user" }, parts: [{ type: "text", text: res7_1.combinedRemediationPrompt, synthetic: true }] },
         { info: { id: "wake1", role: "user" }, parts: [{ type: "text", text: "Attention notice", synthetic: true, metadata: { "hi-internal": "attention" } }] },
-        { info: { id: "a2", role: "assistant" }, parts: [{ type: "text", text: "Noted. All done, task completed." }] },
+        { info: { id: "a2", role: "assistant" }, parts: [{ type: "text", text: "Noted. All done." }] },
       ];
       const res7_2 = await engineB7.inspect("s-b7", dir, t7_2);
-      assert.equal(res7_2.remediationStatus, "failed", "peer wake mid-remediation must not erase active remediation");
+      assert.equal(res7_2.remediationStatus, "unverified", "peer wake mid-remediation must not erase active remediation");
 
       // B8: relative vs absolute file path on remediation fix must verify cleanly
       fs.mkdirSync(path.join(dir, "src"), { recursive: true });
@@ -619,7 +582,7 @@ describe("Debug Sweep Wave 1 — Runtime, Pre-Idle, Mesh, Evidence, Shell, Contr
       const engineB8 = new GuardEngine({
         enabled: true,
         remediationBudget: 1,
-        rules: { "integrity/no-stubs": "error", "integrity/no-unverified-claims": "off", "task/completion-gate": "off" },
+        rules: { "integrity/no-stubs": "error", "integrity/no-unverified-claims": "off" },
       });
       const t8_1 = [
         { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Implement f" }] },
@@ -646,40 +609,6 @@ describe("Debug Sweep Wave 1 — Runtime, Pre-Idle, Mesh, Evidence, Shell, Contr
       ];
       const res8_2 = await engineB8.inspect("s-b8", dir, t8_2);
       assert.equal(res8_2.remediationStatus, "verified", "absolute path edit matching relative pending file must verify");
-
-      // B9: multi-verification remediation when only failed lint is re-run without new edits must verify
-      const engineB9 = new GuardEngine({
-        enabled: true,
-        remediationBudget: 1,
-        rules: { "task/completion-gate": "error", "integrity/no-unverified-claims": "off" },
-      });
-      const t9_1 = [
-        { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Fix src/fix.ts, run the tests, and run the lint." }] },
-        {
-          info: { id: "a1", role: "assistant" },
-          parts: [
-            { type: "tool", tool: "write", state: { status: "completed", input: { path: "src/fix.ts", content: "export const n = 1;\n" }, output: "ok" } },
-            { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "5 passing", exitCode: 0, metadata: { exit: 0 } } },
-            { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm run lint" }, output: "1 error", exitCode: 1, metadata: { exit: 1 } } },
-            { type: "text", text: "All done." },
-          ],
-        },
-      ];
-      const res9_1 = await engineB9.inspect("s-b9", dir, t9_1);
-      assert.equal(res9_1.decision, "block");
-      const t9_2 = [
-        ...t9_1,
-        { info: { id: "rem1", role: "user" }, parts: [{ type: "text", text: res9_1.combinedRemediationPrompt, synthetic: true }] },
-        {
-          info: { id: "a2", role: "assistant" },
-          parts: [
-            { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm run lint" }, output: "0 errors", exitCode: 0, metadata: { exit: 0 } } },
-            { type: "text", text: "Lint passes now. All done." },
-          ],
-        },
-      ];
-      const res9_2 = await engineB9.inspect("s-b9", dir, t9_2);
-      assert.equal(res9_2.remediationStatus, "verified", "re-running only the failed check with no new edits must verify remediation");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

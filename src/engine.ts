@@ -30,14 +30,8 @@ import {
   type VerificationSnapshot,
 } from "./evidence.js";
 import { SessionStateStore } from "./state.js";
-import { taskCompletionRule } from "./rules/task-completion.js";
 import { instructionFidelityRule } from "./rules/instruction-fidelity.js";
-import {
-  extractTaskContract,
-  hasPostMutationReview,
-  isSourceReviewEvidence,
-  latestMutationSequence,
-} from "./task-contract.js";
+import { latestMutationSequence } from "./task-contract.js";
 import { createHandoffForBlockingResults, formatOpenCodeHandoff, type OpenCodeHandoff } from "./handoff.js";
 import { resolveSanitizerOptions } from "./secrets/index.js";
 import type { AgentMutationCapability } from "./agent-capability.js";
@@ -91,9 +85,11 @@ export const BUILTIN_RULES: Record<string, GuardRule> = {
   "security/no-secrets": noSecretsRule,
   "manifest/no-ghost-deps": noGhostDepsRule,
   "runtime/circuit-breaker": circuitBreakerRule,
-  "task/completion-gate": taskCompletionRule,
   "task/instruction-fidelity": instructionFidelityRule,
 };
+
+/** Legacy rule IDs removed from execution; accepted and ignored during config validation so existing user configs do not fail to load. */
+const DEPRECATED_REMOVED_RULES = new Set<string>(["task/completion-gate"]);
 
 export const DEFAULT_CONFIG: GuardConfig = {
   enabled: true,
@@ -121,7 +117,6 @@ export const DEFAULT_CONFIG: GuardConfig = {
     "security/no-secrets": "error",
     "manifest/no-ghost-deps": "error",
     "runtime/circuit-breaker": "error",
-    "task/completion-gate": "error",
     "task/instruction-fidelity": "error",
   },
 };
@@ -205,8 +200,9 @@ function validateConfig(value: Record<string, unknown>): GuardConfig {
   }
   if (value.rules !== undefined) {
     if (!value.rules || typeof value.rules !== "object" || Array.isArray(value.rules)) fail("rules");
+    const sanitizedRules: Record<string, unknown> = {};
     for (const [name, setting] of Object.entries(value.rules as Record<string, unknown>)) {
-      if (!Object.hasOwn(BUILTIN_RULES, name)) fail("rules." + name);
+      if (!Object.hasOwn(BUILTIN_RULES, name) && !DEPRECATED_REMOVED_RULES.has(name)) fail("rules." + name);
       if (typeof setting === "string") {
         if (!["error", "warn", "off"].includes(setting)) fail("rules." + name);
       } else if (setting && typeof setting === "object" && !Array.isArray(setting)) {
@@ -217,7 +213,11 @@ function validateConfig(value: Record<string, unknown>): GuardConfig {
               !(rule[field] as unknown[]).every(item => typeof item === "string"))) fail("rules." + name + "." + field);
         }
       } else fail("rules." + name);
+      if (!DEPRECATED_REMOVED_RULES.has(name)) {
+        sanitizedRules[name] = setting;
+      }
     }
+    return { ...value, rules: sanitizedRules } as GuardConfig;
   }
   return value as GuardConfig;
 }
@@ -267,9 +267,11 @@ export function resolveEffectiveConfig(
   }
 
   const validated = validateConfig(overlay);
-  const mergedRules: NonNullable<GuardConfig["rules"]> = {
-    ...base.rules,
-  };
+  const mergedRules: NonNullable<GuardConfig["rules"]> = {};
+  for (const [ruleID, entry] of Object.entries(base.rules ?? {})) {
+    if (DEPRECATED_REMOVED_RULES.has(ruleID)) continue;
+    mergedRules[ruleID] = entry;
+  }
   const severityRank = (sev: Severity | undefined): number =>
     sev === "error" ? 3 : sev === "warn" ? 2 : sev === "off" ? 1 : 0;
   const extractSeverity = (entry: Severity | GuardRuleConfig | undefined): Severity | undefined =>
@@ -285,6 +287,7 @@ export function resolveEffectiveConfig(
   ] as const;
 
   for (const [ruleID, next] of Object.entries(validated.rules ?? {})) {
+    if (DEPRECATED_REMOVED_RULES.has(ruleID)) continue;
     const previous = mergedRules[ruleID];
     const effectiveBaseRule =
       previous ?? (base.allowProjectOverrides === false ? DEFAULT_CONFIG.rules?.[ruleID] : undefined);
@@ -898,32 +901,19 @@ export class GuardEngine {
       lastPeerWakeIndex > lastGuardianIndex &&
       !hasPendingRemediation;
     const effectiveRemediationResponse = isRemediationResponse && !isPeerWakeTurn;
-    const completionTurn = isPeerWakeTurn
+    const turnSlice = isPeerWakeTurn
       ? currentTurn.slice(lastPeerWakeIndex)
       : currentTurn;
-    const persistedRemediationCount = completionTurn.filter((msg) =>
+    const persistedRemediationCount = turnSlice.filter((msg) =>
       isGuardianRemediationMessage(msg, sessionID)
     ).length;
 
-    const contract = isPeerWakeTurn
-      ? undefined
-      : extractTaskContract(currentTurn, sessionID);
-    const evidence = collectTurnEvidence(currentTurn, directory, snapshots);
     const freshTurn = isPeerWakeTurn
       ? [firstCurrentMessage, ...currentTurn.slice(lastPeerWakeIndex + 1)]
       : effectiveRemediationResponse && lastGuardianIndex >= 0
         ? [firstCurrentMessage, ...currentTurn.slice(lastGuardianIndex + 1)]
         : currentTurn;
-    // Reinspect only new work for the other rules; the completion gate alone
-    // needs the full human-turn history to evaluate progress across rounds,
-    // except after a peer-plugin wake (e.g. startup attention notice) where
-    // pre-wake historical failures from earlier turns must not be re-audited.
-    const freshEvidence = freshTurn === currentTurn
-      ? evidence
-      : collectTurnEvidence(freshTurn, directory, snapshots);
-    const completionEvidence = completionTurn === currentTurn
-      ? evidence
-      : collectTurnEvidence(completionTurn, directory, snapshots);
+    const freshEvidence = collectTurnEvidence(freshTurn, directory, snapshots);
     const pendingRules = effectiveRemediationResponse
       ? this.sessionState.getPendingRemediation(sessionID, turnKey) ?? []
       : [];
@@ -938,7 +928,6 @@ export class GuardEngine {
     const blockingResults: RuleResult[] = [];
 
     for (const [ruleId, rule] of this.rules.entries()) {
-      const isCompletionGate = ruleId === "task/completion-gate";
       const ruleSetting = this.config.rules?.[ruleId];
       const ruleConfig = sanitizeRuleConfig(
         typeof ruleSetting === "object" ? ruleSetting : {}
@@ -984,7 +973,7 @@ export class GuardEngine {
         sessionID,
         directory,
         messages,
-        currentTurn: isCompletionGate ? completionTurn : freshTurn,
+        currentTurn: freshTurn,
         isSubagent,
         agentCapability: options?.agentCapability,
         secretOptions:
@@ -992,7 +981,7 @@ export class GuardEngine {
             ? undefined
             : (resolveSanitizerOptions(this.config) ?? undefined),
         ruleConfig,
-        evidence: isCompletionGate ? completionEvidence : freshEvidence,
+        evidence: freshEvidence,
       };
 
       const res = await rule.inspect(context);
@@ -1025,134 +1014,6 @@ export class GuardEngine {
           results,
         };
       }
-      const completion = blockingResults.find(
-        (result) => result.ruleId === "task/completion-gate"
-      );
-      if (completion && contract?.iterativeReview) {
-        const configured = this.config.iterationBudget;
-        const budget = typeof configured === "number" && Number.isFinite(configured)
-          ? Math.max(0, Math.min(5, Math.floor(configured)))
-          : 3;
-        // A second prompt requires observable progress. A repeated final
-        // message without any new tool work cannot cause an infinite loop.
-        const iterativeAttempted =
-          effectiveRemediationResponse ||
-          persistedRemediationCount > 0 ||
-          this.sessionState.getTurnContinuationCount(sessionID, turnKey) > 0;
-        const progressKey = `${latestMutationSequence(evidence)}:${evidence.records.length}`;
-        const iterativeExhausted =
-          (this.sessionState.getTurnContinuationCount(sessionID, turnKey) === 0 &&
-            persistedRemediationCount >= budget) ||
-          !this.sessionState.canContinue(sessionID, turnKey, progressKey, budget);
-        if (iterativeExhausted) {
-          const remainingBlocking = blockingResults.filter(
-            (result) => result.ruleId !== "task/completion-gate"
-          );
-          if (remainingBlocking.length === 0) {
-            this.sessionState.clearPendingRemediation(sessionID);
-            return {
-              decision: "pass",
-              results,
-              ...(iterativeAttempted ? { remediationStatus: "failed" as const } : {}),
-            };
-          }
-          // Preserve unrelated blocking findings (e.g., security/no-secrets, integrity/no-stubs)
-          // by dropping only the exhausted iterative completion-gate prompt.
-          blockingResults.splice(0, blockingResults.length, ...remainingBlocking);
-          blockingPrompts.splice(
-            0,
-            blockingPrompts.length,
-            ...remainingBlocking
-              .map((result) => result.remediationPrompt)
-              .filter((prompt): prompt is string => Boolean(prompt))
-          );
-        } else {
-        this.sessionState.recordContinuation(sessionID, turnKey, progressKey);
-        const nonCompletionBlocking = blockingResults.filter(
-          (result) => result.ruleId !== "task/completion-gate"
-        );
-        const nonCompletionFingerprints = nonCompletionBlocking.length > 0
-          ? Array.from(new Set(
-              nonCompletionBlocking.flatMap((result) => {
-                const keys = result.findings.map((finding) =>
-                  findingIdentity(result.ruleId, finding)
-                );
-                return keys.length > 0 ? keys : [`${result.ruleId}:block`];
-              })
-            )).sort()
-          : [];
-        const nonCompletionRuleIds = nonCompletionBlocking.map((r) => r.ruleId);
-        if (nonCompletionBlocking.length > 0) {
-          this.sessionState.recordRemediation(
-            sessionID,
-            turnKey,
-            nonCompletionFingerprints,
-            nonCompletionRuleIds
-          );
-        }
-        const contRuleIds = blockingResults.map((r) => r.ruleId);
-        const contFiles = Array.from(new Set(
-          blockingResults.flatMap((result) =>
-            result.findings.flatMap((finding) =>
-              finding.filePath ? [finding.filePath] : []
-            )
-          )
-        ));
-        const contFindingKeys = Array.from(new Set(
-          blockingResults.flatMap((result) =>
-            result.findings.map((finding) =>
-              findingIdentity(result.ruleId, finding)
-            )
-          )
-        ));
-        this.sessionState.setPendingRemediation(
-          sessionID,
-          turnKey,
-          contRuleIds,
-          contFiles,
-          contFindingKeys
-        );
-        const sequence = this.sessionState.nextHandoffSequence(sessionID, turnKey);
-        const handoff = !isSubagent
-          ? createHandoffForBlockingResults(blockingResults, sessionID, turnKey, sequence)
-          : null;
-        if (handoff) {
-          this.sessionState.setActiveHandoff(sessionID, {
-            handoffId: handoff.handoffId,
-            turnKey,
-            kind: handoff.kind,
-            autoSelect: handoff.autoSelect,
-            status: "handed_off",
-          });
-          setActiveMeshHandoff(sessionID, handoff);
-        }
-        let rollbackDone = false;
-        return {
-          decision: "block",
-          results,
-          combinedRemediationPrompt: composeCombinedRemediationPrompt(blockingPrompts, handoff),
-          rollback: () => {
-            if (rollbackDone) return;
-            rollbackDone = true;
-            this.inspectedMessages.delete(sessionID);
-            this.sessionState.rollbackContinuation(sessionID, turnKey, progressKey);
-            if (nonCompletionBlocking.length > 0) {
-              this.sessionState.rollbackRemediation(
-                sessionID,
-                turnKey,
-                nonCompletionFingerprints,
-                nonCompletionRuleIds
-              );
-            }
-            this.sessionState.clearPendingRemediation(sessionID);
-            if (handoff) {
-              this.sessionState.clearActiveHandoff(sessionID);
-              clearActiveMeshHandoff(sessionID);
-            }
-          },
-        };
-        }
-      }
 
       const configuredBudget =
         typeof this.config.remediationBudget === "number" &&
@@ -1177,20 +1038,16 @@ export class GuardEngine {
 
       const blockingRuleIds = blockingResults.map((r) => r.ruleId);
 
-      const maxTurnRemediations = contract?.iterativeReview
-        ? Math.max(5, this.config.iterationBudget ?? 3)
-        : Math.max(
-            8,
-            Math.min(32, this.rules.size * Math.max(1, budget))
-          );
+      const maxTurnRemediations = Math.max(
+        8,
+        Math.min(32, this.rules.size * Math.max(1, budget))
+      );
 
       // Across process restarts or plugin hot-reloads, in-memory session state
       // is reset; honor persisted `[opencode-guardian remediation]` messages
       // already in the current turn so Guardian never re-remediates an old turn
       // after OpenCode restarts.
-      const inMemoryTurnActivity =
-        this.sessionState.getTurnRemediationCount(sessionID, turnKey) +
-        this.sessionState.getTurnContinuationCount(sessionID, turnKey);
+      const inMemoryTurnActivity = this.sessionState.getTurnRemediationCount(sessionID, turnKey);
       if (inMemoryTurnActivity === 0 && persistedRemediationCount >= budget) {
         this.sessionState.clearPendingRemediation(sessionID);
         return {
@@ -1325,14 +1182,9 @@ export class GuardEngine {
           .filter((file): file is string => !!file)
           .map(normalizeProjectPath)
       );
-      const hasFreshSourceReview = successfulFresh.some((record) =>
-        isSourceReviewEvidence(record)
+      const hasProgress = successfulFresh.some((record) =>
+        ["file-mutation", "test", "build", "typecheck", "lint", "audit"].includes(record.kind)
       );
-      const hasProgress =
-        successfulFresh.some((record) =>
-          ["file-mutation", "test", "build", "typecheck", "lint", "audit"].includes(record.kind)
-        ) ||
-        (pendingRules.includes("task/completion-gate") && hasFreshSourceReview);
       const pendingFindingSet = new Set(pendingFindingKeys);
       let originalFindingsRemain = results.some(
         (result) =>
@@ -1435,48 +1287,16 @@ export class GuardEngine {
           record.sequence > lastFreshMutationSequence &&
           isVerificationSnapshotCurrent(record, freshEvidence, directory)
       );
-      const lastOverallMutationSequence = latestMutationSequence(evidence);
-      const allCurrentValidVerifications = evidence.records.filter(
-        (record) =>
-          record.status === "success" &&
-          record.sequence > lastOverallMutationSequence &&
-          isVerificationSnapshotCurrent(record, evidence, directory)
-      );
       if (verified && pendingRules.some((rule) =>
         ["integrity/no-unverified-claims", "integrity/no-silent-failure"].includes(rule)) &&
         !freshValidVerifications.some((record) =>
           ["test", "build", "typecheck", "lint", "audit"].includes(record.kind))) {
         verified = false;
       }
-      if (verified && pendingRules.includes("task/completion-gate")) {
-        const required = contract?.requiredVerifications ?? [];
-        const sourceOnlyAllowed =
-          required.length === 0 &&
-          (Boolean(contract?.requiresSourceReview) || (contract?.prohibitedVerifications?.length ?? 0) > 0);
-        const sourceReviewSatisfied =
-          sourceOnlyAllowed &&
-          hasFreshSourceReview &&
-          hasPostMutationReview(evidence, Boolean(contract?.requiresSourceReview));
-        const hasRequired = required.length > 0
-          ? (freshValidVerifications.some((record) =>
-              required.includes(record.kind as (typeof required)[number])
-            ) ||
-              (Boolean(contract?.requiresSourceReview) &&
-                hasFreshSourceReview &&
-                hasPostMutationReview(evidence, true))) &&
-            required.every((kind) =>
-              allCurrentValidVerifications.some((record) => record.kind === kind)
-            )
-          : sourceReviewSatisfied ||
-            freshValidVerifications.some((record) =>
-              ["test", "build", "typecheck", "lint", "audit"].includes(record.kind)
-            );
-        if (!hasRequired) verified = false;
-      }
       if (verified && pendingRules.some((rule) =>
         !["security/no-secrets", "quality/no-shortcuts", "integrity/no-stubs",
           "testing/no-cheat", "integrity/no-unverified-claims",
-          "integrity/no-silent-failure", "task/completion-gate"].includes(rule))) {
+          "integrity/no-silent-failure"].includes(rule))) {
         verified = false;
       }
       const remediationStatus = originalFindingsRemain

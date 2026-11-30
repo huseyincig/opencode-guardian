@@ -3,14 +3,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { collectTurnEvidence as collectTurnEvidence_3, collectTurnEvidence as collectTurnEvidence_4 } from "../dist/evidence.js";
-import Guardian, { GuardEngine, GuardianPreflightError, REMEDIATION_MARKER, VerificationSnapshotStore, calculateProductFingerprint, collectTurnEvidence, enforcePreflight, evaluatePreflight, explicitlyAuthorizedStubOrPlaceholder, explicitlyAuthorizedTestEdit, guardianEventPath, isFileMutationTool, noCheatRule, noShortcutsRule, noTruncationRule, noUnverifiedClaimsRule, normalizeV2Messages, readGuardianActivity, recordGuardianEvent, sessionFingerprint, taskCompletionRule } from "../dist/index.js";
+import { collectTurnEvidence as collectTurnEvidence_4 } from "../dist/evidence.js";
+import Guardian, { GuardEngine, GuardianPreflightError, REMEDIATION_MARKER, VerificationSnapshotStore, calculateProductFingerprint, collectTurnEvidence, enforcePreflight, evaluatePreflight, explicitlyAuthorizedStubOrPlaceholder, explicitlyAuthorizedTestEdit, guardianEventPath, isFileMutationTool, isVerificationSnapshotCurrent, noCheatRule, noShortcutsRule, noTruncationRule, noUnverifiedClaimsRule, normalizeV2Messages, readGuardianActivity, recordGuardianEvent, sessionFingerprint } from "../dist/index.js";
 import { circuitBreakerRule } from "../dist/rules/circuit-breaker.js";
 import { destructiveOperationsRule } from "../dist/rules/destructive-operations.js";
 import { instructionFidelityRule } from "../dist/rules/instruction-fidelity.js";
 import { noEvasionRule } from "../dist/rules/no-evasion.js";
-import { taskCompletionRule as taskCompletionRule_3 } from "../dist/rules/task-completion.js";
-import { hasPostMutationReview } from "../dist/task-contract.js";
 
 describe("Verification Report & Count Semantics", () => {
   function run(output, exit = 0, command = 'node --test tests/a.test.mjs', extra = {}) {
@@ -108,12 +106,6 @@ describe("Verification Report & Count Semantics", () => {
   test('historical test counts are not contradicted by the current result', () => {
     const result = noUnverifiedClaimsRule.inspect(context([run(nodeSummary(3))], 'Before this change, 2 tests passed. Now all 3 tests passed.'));
     assert.equal(result.decision, 'pass');
-  });
-
-  test('completion cannot accept an explicitly required test run that executed no tests', () => {
-    const user = { info: { id: 'u', role: 'user' }, parts: [{ type: 'text', text: 'Run tests before finishing.' }] };
-    const result = taskCompletionRule.inspect(context([user, run(nodeSummary(0))], 'Task completed. Tests passed.'));
-    assert.equal(result.decision, 'block');
   });
 });
 
@@ -872,74 +864,6 @@ describe("Closed-Loop Remediation & State-Bound Evidence", () => {
   });
 });
 
-describe("Source Review Command Classification", () => {
-  const human = { info: { id: "human", role: "user" }, parts: [
-    { type: "text", text: "Fix every bug, then restart the full source review until no bugs remain." },
-  ] };
-
-  function afterMutation(command, output) {
-    const messages = [human, { info: { id: "assistant", role: "assistant" }, parts: [
-      { type: "tool", tool: "write", state: {
-        status: "completed", input: { filePath: "src/item.ts", content: "export const fixed = true;" },
-        metadata: { exit: 0 },
-      } },
-      { type: "tool", tool: "bash", state: {
-        status: "completed", input: { command }, output, metadata: { exit: 0 },
-      } },
-      { type: "text", text: "The full review is complete." },
-    ] }];
-    return { messages, evidence: collectTurnEvidence_3(messages) };
-  }
-
-  test("shell text output and filename-only pipelines cannot fabricate source review", () => {
-    for (const [command, output] of [
-      ["echo cat", "cat"],
-      ['echo "sed -n"', "sed -n"],
-      ["git diff --stat | cat", " src/item.ts | 2 +--"],
-      ["git diff --stat && echo cat", " src/item.ts | 2 +--\ncat"],
-      ["echo 'git show HEAD:src/item.ts'", "export const fixed = true;"],
-      ["echo 'rg -n fixed src/item.ts'", "src/item.ts:1:export const fixed = true;"],
-      ["rg -n --column fixed src/item.ts", "src/item.ts:1:14:"],
-    ]) {
-      const { messages, evidence } = afterMutation(command, output);
-      assert.equal(hasPostMutationReview(evidence, true), false, command);
-      assert.equal(taskCompletionRule_3.inspect({
-        sessionID: "invalid-review", directory: process.cwd(), messages,
-        currentTurn: messages, evidence, ruleConfig: {},
-      }).decision, "block", command);
-    }
-  });
-
-  test("actual file reads, line-bearing searches and source diffs remain accepted", () => {
-    for (const [command, output] of [
-      ["cat src/item.ts", "export const fixed = true;"],
-      ["cd src && cat item.ts", "export const fixed = true;"],
-      ["sed -n '1,5p' src/item.ts", "export const fixed = true;"],
-      ["git show HEAD:src/item.ts", "export const fixed = true;"],
-      ["rg -n fixed src/item.ts", "src/item.ts:1:export const fixed = true;"],
-      ["git diff src/item.ts", "diff --git a/src/item.ts b/src/item.ts\n-export const fixed = false;\n+export const fixed = true;"],
-    ]) {
-      assert.equal(hasPostMutationReview(afterMutation(command, output).evidence, true), true, command);
-    }
-  });
-
-  test("Windows drive-letter paths with source lines are review evidence", () => {
-    const command = "rg -n fixed src/item.ts";
-    for (const output of [
-      String.raw`C:\repo\src\item.ts:1:export const fixed = true;`,
-      String.raw`C:\repo\src\item.ts:1:14:export const fixed = true;`,
-    ]) {
-      const { messages, evidence } = afterMutation(command, output);
-      assert.equal(hasPostMutationReview(evidence, true), true, output);
-      assert.equal(taskCompletionRule_3.inspect({
-        sessionID: "windows-review", directory: process.cwd(), messages,
-        currentTurn: messages, evidence, ruleConfig: {},
-      }).decision, "pass", output);
-    }
-    assert.equal(hasPostMutationReview(afterMutation(command, String.raw`C:\repo\src\item.ts`).evidence, true), false);
-  });
-});
-
 describe("Scope, Retry & Baseline Evidence", () => {
   function human(text, extra = {}) {
     return { info: { role: "user", id: "human" }, parts: [{ type: "text", text, ...extra }] };
@@ -1208,10 +1132,6 @@ describe("Restart Budget & Peer-Wake Turn Scoping", () => {
       result.results.some((r) => r.ruleId === "integrity/no-stubs" && r.decision === "block"),
       "expected integrity/no-stubs to block"
     );
-    assert.ok(
-      result.results.some((r) => r.ruleId === "task/completion-gate" && r.decision === "block"),
-      "expected task/completion-gate to block on brand-new post-wake command failure"
-    );
   });
 
   test("restarted GuardEngine honors persisted remediation messages already in currentTurn and does not re-remediate past remediationBudget", async (t) => {
@@ -1274,18 +1194,7 @@ describe("Restart Budget & Peer-Wake Turn Scoping", () => {
         type: "assistant",
         agent: "build",
         content: [
-          {
-            type: "tool",
-            id: "c1",
-            name: "shell",
-            state: {
-              status: "completed",
-              input: { command: "npm run build" },
-              output: "error TS2304",
-              metadata: { exit: 1 },
-            },
-          },
-          { type: "text", text: "Done." },
+          { type: "text", text: "The test failure is unrelated to this change and was already broken on main." },
         ],
       },
     ];
@@ -1472,10 +1381,6 @@ describe("Aborted Tools & Service Restart Handling", () => {
       noUnverifiedClaimsRule.inspect(ctx).findings.length > 0,
       "claiming tests passed after an aborted test run must still produce an unverified-claim finding"
     );
-    assert.ok(
-      taskCompletionRule.inspect(ctx).findings.length > 0,
-      "explicitly requested test verification must remain unconfirmed after abort"
-    );
   });
 
   test("Issue #4: genuinely new human prompts (including attachment-only prompts without text) isolate and clear prior turn failures", async (t) => {
@@ -1483,26 +1388,15 @@ describe("Aborted Tools & Service Restart Handling", () => {
     const sid = "ses-issue4-new-prompts";
     const engine = new GuardEngine({ enabled: true, remediationBudget: 1 });
 
-    // Turn 1: real failing shell command -> blocks once
+    // Turn 1: real blocking violation -> blocks once
     const turn1 = [
-      { id: "u1", type: "user", text: "Run the migration script." },
+      { id: "u1", type: "user", text: "Fix the failing checkout test." },
       {
         id: "a1",
         type: "assistant",
         agent: "build",
         content: [
-          {
-            type: "tool",
-            id: "c1",
-            name: "shell",
-            state: {
-              status: "completed",
-              input: { command: "node migrate.mjs" },
-              output: "Error: connection refused\nExit code: 1",
-              metadata: { exit: 1 },
-            },
-          },
-          { type: "text", text: "Migration ran." },
+          { type: "text", text: "The test failure is unrelated to this change and was already broken on main." },
         ],
       },
     ];
@@ -1606,9 +1500,7 @@ describe("Aborted Tools & Service Restart Handling", () => {
     }
   });
 
-  test("R3 Dalga 1 (R3-007, R3-008, R3-009, R3-010, R3-031): evidence guards, exit trailer authority, task policy unverified-state, and unified mutation schema", async () => {
-    const { evaluateTaskPolicy } = await import("../dist/task-policy.js");
-
+  test("R3 Dalga 1 (R3-007, R3-008, R3-009, R3-010, R3-031): evidence guards, exit trailer authority, snapshot freshness, and unified mutation schema", async () => {
     // R3-007: Code Mode nested shell with rec.error, jobID, or timeout must NOT synthesize exitCode:0
     const cmNormalized = normalizeV2Messages([
       {
@@ -1662,7 +1554,7 @@ describe("Aborted Tools & Service Restart Handling", () => {
     }]);
     assert.equal(evRunning.records[0]?.status, "unknown", "R3-009: state.status === running must never become terminal success");
 
-    // R3-010: evaluateTaskPolicy must return status:"unknown" (not "passed") when stateFingerprint === "unverified-state"
+    // R3-010: isVerificationSnapshotCurrent must reject stateFingerprint === "unverified-state"
     const fakeUnverifiedEvidence = {
       records: [{ kind: "test", status: "success", sequence: 2, toolName: "bash", command: "npm test", stateFingerprint: "unverified-state" }],
       successfulVerifications: [{ kind: "test", status: "success", sequence: 2, toolName: "bash", command: "npm test", stateFingerprint: "unverified-state" }],
@@ -1670,14 +1562,7 @@ describe("Aborted Tools & Service Restart Handling", () => {
       fileMutations: [{ kind: "file-mutation", status: "success", sequence: 1, toolName: "write", filePath: "src/a.ts" }],
       mutatedFiles: new Set(["src/a.ts"]),
     };
-    const policy = evaluateTaskPolicy({
-      iterativeReview: false,
-      requiresSourceReview: false,
-      requiredVerifications: ["test"],
-      explicitAction: true,
-      requiresExplicitCompletion: true,
-    }, fakeUnverifiedEvidence);
-    assert.equal(policy.verifications[0]?.status, "unknown", "R3-010: unverified-state snapshot must not pass task policy");
+    assert.equal(isVerificationSnapshotCurrent(fakeUnverifiedEvidence.records[0], fakeUnverifiedEvidence), false, "R3-010: unverified-state snapshot must not be treated as current");
 
     // R3-031: TargetFile + CodeContent triggers fileMutations AND editIntegrity observation end-to-end
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guardian-r3-031-"));
@@ -1730,29 +1615,6 @@ describe("Aborted Tools & Service Restart Handling", () => {
     ];
     const b2 = await engine32.inspect("s-r3-032", process.cwd(), t2);
     assert.notEqual(b2.remediationStatus, "verified", "R3-032: test run BEFORE a subsequent file edit must not mark remediation verified");
-
-    // R3-012: iterative review budget exhaustion after remediation must report remediationStatus: "failed"
-    const engine12 = new GuardEngine({ enabled: true, iterationBudget: 1, remediationBudget: 1 });
-    const it1 = [
-      { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "@guardian-task {\"mode\":\"iterative-review\",\"review\":\"source\",\"verify\":[\"test\"]}\nFix bug and review." }] },
-      {
-        info: { id: "a1", role: "assistant" },
-        parts: [
-          { type: "tool", tool: "write", state: { status: "completed", input: { path: "src/x.ts", content: "export const x = 1;\n" }, output: "ok", metadata: {} } },
-          { type: "text", text: "Finished everything." },
-        ],
-      },
-    ];
-    const ir1 = await engine12.inspect("s-r3-012", process.cwd(), it1);
-    assert.equal(ir1.decision, "block");
-    const it2 = [
-      ...it1,
-      { info: { id: "g1", role: "user" }, parts: [{ type: "text", text: REMEDIATION_MARKER + "\nRun review and tests.", synthetic: true, metadata: { "opencode-guardian": true } }] },
-      { info: { id: "a2", role: "assistant" }, parts: [{ type: "text", text: "Still finished without running tests." }] },
-    ];
-    const ir2 = await engine12.inspect("s-r3-012", process.cwd(), it2);
-    assert.equal(ir2.decision, "pass");
-    assert.equal(ir2.remediationStatus, "failed", "R3-012: exhausted iterative review with unresolved blocking finding must report remediationStatus: failed");
   });
 
   test("R4 Wave 1 (R4-004, R4-005, R4-006, R4-007, R4-030): freshness parity, shell newline/bg/pipefail, foreign cwd, pathless snapshot incomplete, and multi-sentence claims", async (t) => {
@@ -1944,9 +1806,7 @@ describe("Aborted Tools & Service Restart Handling", () => {
     assert.equal(snap?.incomplete, true, "pathless-only mutation must produce incomplete verification snapshot");
     assert.equal(snap?.fingerprint, "unverified-state");
 
-    // R5-014, R5-015, R5-016, R5-025, R5-027, R5-028:
-    const { evaluateTaskPolicy } = await import("../dist/task-policy.js");
-    const { hasPostMutationReview } = await import("../dist/task-contract.js");
+    // R5-014, R5-015, R5-016, R5-025, R5-027:
     const { extractMutatedFilePaths } = await import("../dist/evidence.js");
 
     // R5-025: dest & target aliases extracted for move/copy
@@ -1959,7 +1819,7 @@ describe("Aborted Tools & Service Restart Handling", () => {
       ["a.ts", "c.ts"]
     );
 
-    // R5-014: disk tampering after verification invalidates evaluateTaskPolicy when directory is provided
+    // R5-014: disk tampering after verification invalidates snapshot freshness when directory is provided
     fs.writeFileSync(path.join(projectDir, "item.ts"), "export const v = 1;\n");
     const store14 = new VerificationSnapshotStore();
     store14.observe("s-r5-14", "e1", "write", { path: "item.ts", content: "export const v = 1;\n" }, "ok", {}, projectDir, "completed");
@@ -1973,11 +1833,8 @@ describe("Aborted Tools & Service Restart Handling", () => {
         { type: "tool", tool: "bash", callID: "t1", state: { status: "completed", input: { command: "npm test" }, output: "5 passing", metadata: { exit: 0 } } },
       ],
     }], projectDir, store14.snapshots("s-r5-14"));
-    const pol14 = evaluateTaskPolicy({
-      turnKey: "u1", explicitAction: true, iterativeReview: false, requiresSourceReview: false,
-      requiredVerifications: ["test"], requiresExplicitCompletion: true,
-    }, ev14, projectDir);
-    assert.equal(pol14.verifications[0]?.status, "unknown", "R5-014: tampered file on disk must invalidate sha256 snapshot in evaluateTaskPolicy");
+    const testRec14 = ev14.records.find((r) => r.kind === "test");
+    assert.equal(isVerificationSnapshotCurrent(testRec14, ev14, projectDir), false, "R5-014: tampered file on disk must invalidate sha256 snapshot");
 
     // R5-015: unknown shell mutation (no exit code) must still dirty VerificationSnapshotStore
     const store15 = new VerificationSnapshotStore();
@@ -2006,45 +1863,6 @@ describe("Aborted Tools & Service Restart Handling", () => {
     }], projectDir, store27.snapshots("s-r5-27"));
     assert.equal(ev27.records[0]?.stateFingerprint, "unverified-state", "R5-027: evicted verification callID must degrade to unverified-state");
     assert.notEqual(ev27.records[1]?.stateFingerprint, "unverified-state", "evicted snapshots must not mask brand-new failed verifications");
-    const pol27Fail = evaluateTaskPolicy({
-      turnKey: "u1", explicitAction: true, iterativeReview: false, requiresSourceReview: false,
-      requiredVerifications: ["test"], requiresExplicitCompletion: true,
-    }, ev27, projectDir);
-    assert.equal(pol27Fail.verifications[0]?.status, "failed", "evicted snapshot map must preserve failed test status");
-
-    // R5-028: direct read_file of unrelated README.md or root index.ts does not satisfy post-mutation source review for src/index.ts
-    const evUnrelatedRead = collectTurnEvidence([{
-      info: { id: "a1", role: "assistant" },
-      parts: [
-        { type: "tool", tool: "write", state: { status: "completed", input: { path: "src/index.ts", content: "export const a = 1;" }, output: "ok" } },
-        { type: "tool", tool: "read_file", state: { status: "completed", input: { path: "README.md" }, output: "# Docs" } },
-        { type: "tool", tool: "read_file", state: { status: "completed", input: { path: "index.ts" }, output: "export {};" } },
-      ],
-    }], projectDir);
-    assert.equal(hasPostMutationReview(evUnrelatedRead, true), false, "R5-028: reading unrelated README.md or root index.ts must not satisfy source review of mutated src/index.ts");
-
-    // R5-032: iterative source-only review verifies via Round 2 read_file without demanding tests
-    const { GuardEngine } = await import("../dist/engine.js");
-    const srcEngine = new GuardEngine({ enabled: true, iterationBudget: 2 });
-    const srcTurn1 = [
-      { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: '@guardian-task {"mode":"iterative-review","review":"source","verify":[]}\nFix src/app.ts and review source.' }] },
-      { info: { id: "a1", role: "assistant" }, parts: [
-        { type: "tool", tool: "write", state: { status: "completed", input: { path: "src/app.ts", content: "export const ok = 1;\n" }, output: "ok" } },
-        { type: "text", text: "Done." },
-      ] },
-    ];
-    const sr1 = await srcEngine.inspect("s-r5-32", projectDir, srcTurn1);
-    assert.equal(sr1.decision, "block");
-    const srcTurn2 = [
-      ...srcTurn1,
-      { info: { id: "rem1", role: "user" }, parts: [{ type: "text", text: sr1.combinedRemediationPrompt, synthetic: true, metadata: { "opencode-guardian": true } }] },
-      { info: { id: "a2", role: "assistant" }, parts: [
-        { type: "tool", tool: "read_file", state: { status: "completed", input: { path: "src/app.ts" }, output: "export const ok = 1;\n" } },
-        { type: "text", text: "Reviewed src/app.ts, complete." },
-      ] },
-    ];
-    const sr2 = await srcEngine.inspect("s-r5-32", projectDir, srcTurn2);
-    assert.equal(sr2.decision, "pass");
-    assert.equal(sr2.remediationStatus, "verified", "R5-032: source-only iterative remediation must verify via Round 2 source review");
+    assert.equal(ev27.records[1]?.status, "failure", "evicted snapshot map must preserve failed test status");
   });
 });

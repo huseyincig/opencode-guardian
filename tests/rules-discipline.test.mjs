@@ -6,8 +6,8 @@ import path from "node:path";
 import { cacheAgentCapability, cacheV2SessionPermissions, clearAllAgentCapabilities, getCachedAgentCapability, getCachedV2SessionPermissions } from "../dist/agent-capability.js";
 import { GUARDIAN_COMMANDS, guardianCommandReport } from "../dist/commands.js";
 import { BUILTIN_RULES as BUILTIN_RULES_3, GuardEngine } from "../dist/engine.js";
-import { VerificationSnapshotStore, collectTurnEvidence as collectTurnEvidence_3, collectTurnEvidence as collectTurnEvidence_4, collectTurnEvidence as collectTurnEvidence_8, extractMutatedFilePaths } from "../dist/evidence.js";
-import Guardian, { BUILTIN_RULES, GuardEngine as GuardEngine_5, VerificationSnapshotStore as VerificationSnapshotStore_9, circuitBreakerRule, collectTurnEvidence, destructiveOperationsRule, evaluatePreflight, evaluateTaskPolicy, extractCurrentTurn, guardianEventPath, isDestructiveCommand, isHallucinatedOrMalformedPackageInstall, isLazyCommitMessage, noCheatRule as noCheatRule_2, noCheatRule as noCheatRule_5, noGhostDepsRule as noGhostDepsRule_9, noShortcutsRule as noShortcutsRule_5, noStubsRule as noStubsRule_2, readGuardianStatus, recordGuardianEvent, sanitizeString as sanitizeString_9 } from "../dist/index.js";
+import { VerificationSnapshotStore, collectTurnEvidence as collectTurnEvidence_3, collectTurnEvidence as collectTurnEvidence_8, extractMutatedFilePaths } from "../dist/evidence.js";
+import Guardian, { BUILTIN_RULES, GuardEngine as GuardEngine_5, VerificationSnapshotStore as VerificationSnapshotStore_9, circuitBreakerRule, collectTurnEvidence, destructiveOperationsRule, evaluatePreflight, extractCurrentTurn, guardianEventPath, isDestructiveCommand, isHallucinatedOrMalformedPackageInstall, isLazyCommitMessage, noCheatRule as noCheatRule_2, noCheatRule as noCheatRule_5, noGhostDepsRule as noGhostDepsRule_9, noShortcutsRule as noShortcutsRule_5, noStubsRule as noStubsRule_2, readGuardianStatus, recordGuardianEvent, sanitizeString as sanitizeString_9 } from "../dist/index.js";
 import plugin from "../dist/index.js";
 import { GUARDIAN_INTERVENTION_CLEAR_RPC_METHOD, GUARDIAN_INTERVENTION_RPC_DEFINITION, GUARDIAN_INTERVENTION_RPC_ID } from "../dist/intervention-rpc.js";
 import { sanitizeUserInstruction } from "../dist/locale-intents.js";
@@ -19,17 +19,16 @@ import { noSecretsRule } from "../dist/rules/no-secrets.js";
 import { noShortcutsRule } from "../dist/rules/no-shortcuts.js";
 import { noSilentFailureRule } from "../dist/rules/no-silent-failure.js";
 import { noStubsRule } from "../dist/rules/no-stubs.js";
-import { taskCompletionRule } from "../dist/rules/task-completion.js";
 import { resolveSanitizerOptions, sanitizeMessages, sanitizeString as sanitizeString_11 } from "../dist/secrets/index.js";
 import { sanitizeObject, sanitizeString, sanitizeToolResult } from "../dist/secrets/sanitizer.js";
-import { extractTaskContract, hasPostMutationReview, isSourceReviewEvidence, latestMutationSequence } from "../dist/task-contract.js";
+import { extractTaskContract, latestMutationSequence } from "../dist/task-contract.js";
 import { DEFAULT_GUARDIAN_LOG_BYTES, clearGuardianTelemetryConfig, guardianEventPath as guardianEventPath_8, readGuardianActivity, readGuardianStatus as readGuardianStatus_8, resolveTelemetrySettings } from "../dist/telemetry.js";
 import { dispatchGuardianToast } from "../dist/toast.js";
 import { extractToolCommand } from "../dist/tool-input.js";
 import tuiPlugin from "../dist/tui.js";
 import cleanupMergedBranches from "../scripts/cleanup-merged-branches.cjs";
 
-describe("Balanced 14-Rule Discipline Baseline", () => {
+describe("Balanced 13-Rule Discipline Baseline", () => {
   const prose = text => ({ type: 'text', text });
   const command = (text, exit = 0) => ({ type: 'tool', tool: 'bash', state: {
     status: 'completed', input: { command: text }, metadata: { exit }, output: exit ? 'assertion failed' : 'observed success',
@@ -54,10 +53,9 @@ describe("Balanced 14-Rule Discipline Baseline", () => {
     ['manifest/no-ghost-deps', [edit('src/a.ts', 'import missing from "undeclared-package";')], [edit('src/a.ts', 'import fs from "node:fs";')]],
     ['runtime/circuit-breaker', [command('npm test', 1), command('npm test', 1), command('npm test', 1)], [command('npm test', 1), command('npm test'), command('npm test', 1)]],
     ['task/instruction-fidelity', [edit('src/a.ts', 'export const a = 1;')], [command('git diff -- src/a.ts')], 'Research only. Do not edit files.'],
-    ['task/completion-gate', [command('npm test', 1), prose('Task completed.')], [command('npm test'), prose('Task completed.')], 'Run tests before finishing.'],
   ];
 
-  test('all fourteen disciplines have an explicit violation and legitimate-negative scenario', async t => {
+  test('all thirteen disciplines have an explicit violation and legitimate-negative scenario', async t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'guardian-coverage-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     fs.mkdirSync(path.join(dir, 'src'));
@@ -722,123 +720,25 @@ describe("Report Audit Regressions", () => {
 });
 
 describe("Report Follow-up Regressions", () => {
-  const repeatedReview = "Fix every bug, then restart the full source review until no bugs remain.";
+  const repeatedRequest = "Run tests before finishing.";
 
-  function human(text = repeatedReview) {
+  function human(text = repeatedRequest) {
     return { info: { id: "human", role: "user" }, parts: [{ type: "text", text }] };
   }
 
-  function action(tool, output = "export const fixed = true;", status = "completed") {
-    return {
-      type: "tool", tool, state: {
-        status,
-        input: { filePath: "src/item.ts" }, output,
-        metadata: { exit: status === "completed" ? 0 : 1 },
-      },
-    };
-  }
-
-  function turn(tool, output, status = "completed") {
-    return [human(), { info: { id: "agent", role: "assistant" }, parts: [
-      { type: "tool", tool: "write", state: {
-        status: "completed", input: { filePath: "src/item.ts", content: "export const fixed = true;" },
-        metadata: { exit: 0 },
-      } },
-      action(tool, output, status),
-      { type: "text", text: "The review is complete." },
-    ] }];
-  }
-
-  test("successful read_file and view_file are post-change source-review evidence", () => {
-    for (const tool of ["read_file", "view_file", "file.read", "read-file", "file:view"]) {
-      const messages = turn(tool, "export const fixed = true;");
-      const evidence = collectTurnEvidence_4(messages);
-      assert.equal(hasPostMutationReview(evidence, true), true, tool);
-      const completion = taskCompletionRule.inspect({
-        sessionID: "review-" + tool, directory: process.cwd(),
-        messages, currentTurn: messages, evidence, ruleConfig: {},
-      });
-      assert.equal(completion.decision, "pass", tool);
-    }
-  });
-
-  test("file_search with only file names is not proof of source reinspection", () => {
-    const messages = turn("file_search", "src/item.ts\nsrc/other.ts");
-    const evidence = collectTurnEvidence_4(messages);
-    assert.equal(hasPostMutationReview(evidence, true), false);
-    assert.equal(taskCompletionRule.inspect({
-      sessionID: "review-search", directory: process.cwd(),
-      messages, currentTurn: messages, evidence, ruleConfig: {},
-    }).decision, "block");
-  });
-
-  test("failed, empty and pre-change reads do not prove a fresh review", () => {
-    for (const [output, status] of [["", "completed"], ["permission denied", "error"]]) {
-      const evidence = collectTurnEvidence_4(turn("read_file", output, status));
-      assert.equal(hasPostMutationReview(evidence, true), false);
-    }
-    const messages = [human(), { info: { id: "agent", role: "assistant" }, parts: [
-      action("read_file", "const oldVersion = true;"),
-      { type: "tool", tool: "write", state: {
-        status: "completed", input: { filePath: "src/item.ts", content: "const newVersion = true;" },
-        metadata: { exit: 0 },
-      } },
-    ] }];
-    assert.equal(hasPostMutationReview(collectTurnEvidence_4(messages), true), false);
-  });
-
   test("quoted examples longer than 300 characters do not become user instructions", () => {
-    const request = "Cada vez que encuentres un error, corrígelo y vuelve a revisar todo desde el principio hasta que no queden errores.";
+    const request = "Run tests and run lint before finishing.";
     for (const [open, close] of [["\"", "\""], ["“", "”"], ["«", "»"], ["「", "」"], ["『", "』"]]) {
       const example = `${open}${"example ".repeat(60)}${request}${close}`;
       assert.equal(sanitizeUserInstruction(example).trim(), "", open);
-      assert.equal(extractTaskContract([human("Explain this example: " + example)]).iterativeReview, false, open);
+      assert.deepEqual(extractTaskContract([human("Explain this example: " + example)]).requiredVerifications, [], open);
     }
   });
 
   test("quoted examples do not hide an explicit unquoted instruction that follows", () => {
-    const quoted = `“${"example ".repeat(60)}${repeatedReview}”`;
-    const task = extractTaskContract([human("Explain: " + quoted + "\n" + repeatedReview)]);
-    assert.equal(task.iterativeReview, true);
-  });
-
-  test("name-only globs, finds, searches and git diff stats are not source-review evidence", () => {
-    for (const [tool, input, output] of [
-      ["glob", { pattern: "src/**/*.ts" }, "src/index.ts\nsrc/item.ts"],
-      ["find", { pattern: "src/*" }, "src/index.ts\nsrc/item.ts"],
-      ["file_search", { query: "feature" }, "src/index.ts\nsrc/item.ts"],
-      ["bash", { command: "git diff --stat" }, " src/item.ts | 5 +++--"],
-      ["bash", { command: "rg -n not_found src" }, "No matches"],
-    ]) {
-      const messages = [human(), { info: { id: "agent", role: "assistant" }, parts: [
-        { type: "tool", tool: "write", state: {
-          status: "completed", input: { filePath: "src/item.ts", content: "export const fixed = true;" },
-          metadata: { exit: 0 },
-        } },
-        { type: "tool", tool, state: { status: "completed", input, output, metadata: { exit: 0 } } },
-      ] }];
-      assert.equal(hasPostMutationReview(collectTurnEvidence_4(messages), true), false, JSON.stringify(input));
-    }
-  });
-
-  test("real grep matches and source diffs provide post-change inspection evidence", () => {
-    for (const [command, output] of [
-      ["rg -n fixed src/item.ts", "src/item.ts:1:export const fixed = true;"],
-      ["git diff src/item.ts", "diff --git a/src/item.ts b/src/item.ts\n@@ -1 +1 @@\n-export const fixed = false;\n+export const fixed = true;"],
-      ["git show HEAD:src/item.ts", "export const fixed = true;"],
-      ["sed -n '1,30p' src/item.ts", "export const fixed = true;"],
-    ]) {
-      const messages = [human(), { info: { id: "agent", role: "assistant" }, parts: [
-        { type: "tool", tool: "write", state: {
-          status: "completed", input: { filePath: "src/item.ts", content: "export const fixed = true;" },
-          metadata: { exit: 0 },
-        } },
-        { type: "tool", tool: "bash", state: {
-          status: "completed", input: { command }, output, metadata: { exit: 0 },
-        } },
-      ] }];
-      assert.equal(hasPostMutationReview(collectTurnEvidence_4(messages), true), true, command);
-    }
+    const quoted = `“${"example ".repeat(60)}${repeatedRequest}”`;
+    const task = extractTaskContract([human("Explain: " + quoted + "\n" + repeatedRequest)]);
+    assert.deepEqual(task.requiredVerifications, ["test"]);
   });
 });
 
@@ -857,17 +757,8 @@ describe("Focused Audit Regressions", () => {
       }],
     }]);
 
-    const decision = evaluateTaskPolicy({
-      turnKey: "u1",
-      explicitAction: true,
-      iterativeReview: false,
-      requiresSourceReview: false,
-      requiredVerifications: ["test"],
-      requiresExplicitCompletion: true,
-    }, evidence);
-
-    assert.equal(decision.lastMutationSequence, 0);
-    assert.equal(decision.verifications[0]?.status, "unknown");
+    assert.equal(latestMutationSequence(evidence), 0);
+    assert.ok(evidence.records.some((r) => r.kind === "test" && r.sequence <= latestMutationSequence(evidence)));
   });
 
   test("empty test cheat detection covers classic callbacks and whole-file writes", () => {
@@ -1600,9 +1491,6 @@ describe("Feedback Regressions", () => {
    if(process.platform!=='win32'){assert.equal(readGuardianStatus_8(directory).blocked,0);assert.deepEqual(readGuardianActivity(directory),[]);}
    fs.chmodSync(file,0o600);assert.equal(readGuardianStatus_8(directory).blocked,1);
   });
-  for(const output of ['ENOENT: no such file or directory','Not found','Permission denied'])test(`F16 read failure ${output} is not source review`,()=>{
-   assert.equal(isSourceReviewEvidence({status:'success',kind:'generic',toolName:'read_file',output,sequence:1,signature:'s'}),false);
-  });
   test('F17 POSIX shell positional argv is not executed as script source',()=>{
    assert.equal(evaluatePreflight_8('process_start',{executable:'bash',args:['-c','true','unused-argv0','; rm -rf /']}),undefined);
    assert.equal(evaluatePreflight_8('process_start',{executable:'bash',args:['-c','rm -rf /']}),'destructive-command');
@@ -1840,8 +1728,7 @@ describe("Source Audit Fixes", () => {
     ] }];
     const evidence = collectTurnEvidence(turn);
     assert.deepEqual(evidence.fileMutations.map(r => r.filePath).sort(), ["a.ts", "b.ts"]);
-    const policy = evaluateTaskPolicy({ iterativeReview: false, requiredVerifications: ["test"] }, evidence);
-    assert.equal(policy.verifications[0].status, "unknown");
+    assert.ok(latestMutationSequence(evidence) > evidence.records.find(r => r.kind === "test").sequence);
     const store = new VerificationSnapshotStore_9();
     store.observe("s", "edit", "multiedit", input, "updated", {}, root);
     store.observe("s", "test-after", "bash", { command: "npm test" }, "passed", { exit: 0 }, root);

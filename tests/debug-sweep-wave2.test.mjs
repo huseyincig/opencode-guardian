@@ -11,7 +11,6 @@ import { collectTurnEvidence } from "../dist/evidence.js";
 import { destructiveOperationsRule } from "../dist/rules/destructive-operations.js";
 import { noUnverifiedClaimsRule } from "../dist/rules/no-unverified-claims.js";
 import { noShortcutsRule } from "../dist/rules/no-shortcuts.js";
-import { taskCompletionRule } from "../dist/rules/task-completion.js";
 import { instructionFidelityRule } from "../dist/rules/instruction-fidelity.js";
 import { noSilentFailureRule } from "../dist/rules/no-silent-failure.js";
 import { noGhostDepsRule } from "../dist/rules/no-ghost-deps.js";
@@ -20,7 +19,7 @@ import { noCheatRule } from "../dist/rules/no-cheat.js";
 import { noEvasionRule } from "../dist/rules/no-evasion.js";
 import { circuitBreakerRule } from "../dist/rules/circuit-breaker.js";
 
-describe("Debug Sweep Wave 2 — Secrets & All 14 Rules", () => {
+describe("Debug Sweep Wave 2 — Secrets & All 13 Rules", () => {
   test("C4 + C7 + C18: secrets sanitizer redacts inline headers/duplicate JSON/PEM across 1MiB/Uint8Array NUL while preserving TS types & code expressions", () => {
     // C4.1: Missing inline stems
     for (const sample of [
@@ -206,81 +205,7 @@ describe("Debug Sweep Wave 2 — Secrets & All 14 Rules", () => {
     );
   });
 
-  test("C8 + C9 + C10: completion-gate probe/focused-test/processing, instruction-fidelity scoped exclusions, and no-silent-failure per-stage check", () => {
-    // C8.1: zero-match rg probe exit 1 must NOT block clean turn
-    const rgTurn = [
-      { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Remove oldHelper." }] },
-      {
-        info: { id: "a1", role: "assistant" },
-        parts: [
-          { type: "tool", tool: "bash", state: { status: "completed", input: { command: "rg oldHelper src/" }, output: "", exitCode: 1, metadata: { exit: 1 } } },
-          { type: "text", text: "Removed oldHelper. Task completed." },
-        ],
-      },
-    ];
-    assert.equal(
-      taskCompletionRule.inspect({
-        sessionID: "s-c8-1",
-        directory: process.cwd(),
-        currentTurn: rgTurn,
-        history: rgTurn,
-        evidence: collectTurnEvidence(rgTurn, process.cwd()),
-        ruleConfig: {},
-        isSubagent: false,
-      }).decision,
-      "pass"
-    );
-
-    // C8.2: focused test fail -> edit -> full npm test pass must resolve
-    const focusedTurn = [
-      { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Fix auth and run tests." }] },
-      {
-        info: { id: "a1", role: "assistant" },
-        parts: [
-          { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test -- tests/auth.test.mjs" }, output: "1 failing", exitCode: 1, metadata: { exit: 1 } } },
-          { type: "tool", tool: "write", state: { status: "completed", input: { path: "src/auth.ts", content: "export const ok = true;\n" }, output: "ok" } },
-          { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "5 passing", exitCode: 0, metadata: { exit: 0 } } },
-          { type: "text", text: "Fixed and tests pass. Task completed." },
-        ],
-      },
-    ];
-    assert.equal(
-      taskCompletionRule.inspect({
-        sessionID: "s-c8-2",
-        directory: process.cwd(),
-        currentTurn: focusedTurn,
-        history: focusedTurn,
-        evidence: collectTurnEvidence(focusedTurn, process.cwd()),
-        ruleConfig: {},
-        isSubagent: false,
-      }).decision,
-      "pass"
-    );
-
-    // C8.3: domain noun "payment processing" must not bypass completion-gate on failed npm test
-    const procTurn = [
-      { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Fix the payment processing bug and run tests." }] },
-      {
-        info: { id: "a1", role: "assistant" },
-        parts: [
-          { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm test" }, output: "1 failing", exitCode: 1, metadata: { exit: 1 } } },
-          { type: "text", text: "Fixed the payment processing bug. Task completed." },
-        ],
-      },
-    ];
-    assert.equal(
-      taskCompletionRule.inspect({
-        sessionID: "s-c8-3",
-        directory: process.cwd(),
-        currentTurn: procTurn,
-        history: procTurn,
-        evidence: collectTurnEvidence(procTurn, process.cwd()),
-        ruleConfig: {},
-        isSubagent: false,
-      }).decision,
-      "block"
-    );
-
+  test("C9 + C10: instruction-fidelity scoped exclusions and no-silent-failure per-stage check", () => {
     // C9.1: scoped exclusion "Do not modify files in docs/" must allow editing src/auth.ts
     const scopedTurn = [
       { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Fix the auth bug in src/auth.ts. Do not modify files in docs/." }] },

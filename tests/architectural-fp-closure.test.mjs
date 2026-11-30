@@ -4,13 +4,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { collectTurnEvidence } from "../dist/evidence.js";
-import { extractTaskContract } from "../dist/task-contract.js";
+import { collectTurnEvidence, isSafeEphemeralScratchRemoval } from "../dist/evidence.js";
 import { hasResearchOnlyConstraint } from "../dist/task-constraints.js";
 import { instructionFidelityRule } from "../dist/rules/instruction-fidelity.js";
-import { taskCompletionRule } from "../dist/rules/task-completion.js";
 import { noGhostDepsRule } from "../dist/rules/no-ghost-deps.js";
 import { noSecretsRule } from "../dist/rules/no-secrets.js";
+import { noSilentFailureRule } from "../dist/rules/no-silent-failure.js";
+import { destructiveOperationsRule } from "../dist/rules/destructive-operations.js";
+import { BUILTIN_RULES, GuardEngine, loadConfig } from "../dist/engine.js";
 
 function makeCtx(userText, parts, opts = {}) {
   const directory = opts.directory ?? process.cwd();
@@ -47,13 +48,6 @@ describe("Architectural false-positive closure & real-error preservation (v0.18.
         `coding task with scoped exclusion must NOT be research-only: ${prompt}`
       );
     }
-    const slashProhibitionContract = extractTaskContract([
-      {
-        info: { id: "u-slash", role: "user" },
-        parts: [{ type: "text", text: "Fix the 4 residual findings with RED->GREEN. No dev:sync/reload/restart/commit/push/stash." }],
-      },
-    ]);
-    assert.equal(slashProhibitionContract?.iterativeReview, false, "slash-listed reload/restart must not set iterativeReview");
     for (const prompt of codingPromptsWithScopedExclusions) {
       const res = instructionFidelityRule.inspect(
         makeCtx(prompt, [
@@ -96,195 +90,148 @@ describe("Architectural false-positive closure & real-error preservation (v0.18.
     }
   });
 
-  test("Model 2a (completion-gate verification): TDD RED->GREEN test runs with different pipe/grep filters or prep heredocs resolve cleanly, while genuinely unresolved test failures STILL block", () => {
-    // 1. Live case: TDD RED with `| grep -E "^# ..."` + heredoc edit, followed by TDD GREEN with `| grep -E "✖|ℹ ..."; echo exit=${PIPESTATUS[0]}` (72/72 pass)
-    const tddTurn = makeCtx("Sprint R3 — RED->GREEN TDD fix.", [
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: {
-            command:
-              "cat >> tests/unit/tool-loop.test.mjs <<'EOF'\ntest('x', () => {});\nEOF\nHI_SKIP_DEV_SYNC=1 node --test tests/unit/tool-loop.test.mjs",
-          },
-          output: "✖ x\nℹ tests 1\nℹ pass 0\nℹ fail 1",
-          metadata: { exit: 1 },
-        },
-      },
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: {
-            command:
-              'HI_SKIP_DEV_SYNC=1 node --test tests/unit/session-usage-visibility.test.mjs tests/unit/session-reuse-fitness.test.mjs tests/unit/tool-loop.test.mjs 2>&1 | grep -E "^# (tests|pass|fail)"',
-          },
-          output: "# tests 72\n# pass 71\n# fail 1",
-          metadata: { exit: 1 },
-        },
-      },
-      {
-        type: "tool",
-        tool: "edit",
-        state: { status: "completed", input: { path: "tests/unit/tool-loop.test.mjs", oldString: "a", newString: "b" }, output: "ok" },
-      },
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: {
-            command:
-              'HI_SKIP_DEV_SYNC=1 node --test tests/unit/session-usage-visibility.test.mjs tests/unit/session-reuse-fitness.test.mjs tests/unit/tool-loop.test.mjs 2>&1 | grep -E "✖|ℹ (tests|pass|fail)"; echo exit=${PIPESTATUS[0]}',
-          },
-          output: "ℹ tests 72\nℹ pass 72\nℹ fail 0\nexit=0",
-          metadata: { exit: 0 },
-        },
-      },
-      { type: "text", text: "Tests went RED to GREEN (72/72 pass). Task completed." },
-    ]);
-    const tddRes = taskCompletionRule.inspect(tddTurn);
-    assert.equal(tddRes.decision, "pass", `TDD RED->GREEN with changed grep filter must pass: ${JSON.stringify(tddRes.findings)}`);
+  test("Model 2 (completion-gate removal & legacy config compatibility): task/completion-gate is removed from BUILTIN_RULES, legacy configs still load cleanly, and 'restart' prompts or past tool errors never block", async () => {
+    assert.equal(Object.hasOwn(BUILTIN_RULES, "task/completion-gate"), false);
+    assert.equal(Object.keys(BUILTIN_RULES).length, 13);
 
-    // Negative security test: failing test file A followed ONLY by passing UNRELATED test file B MUST STILL BLOCK!
-    const unrelatedPassTurn = makeCtx("Fix both test suites.", [
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: { command: "node --test tests/unit/auth.test.mjs" },
-          output: "✖ auth fail\nℹ tests 10\nℹ pass 9\nℹ fail 1",
-          metadata: { exit: 1 },
+    // Legacy user configs with `"task/completion-gate"` must load without throwing GuardianConfigError.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guardian-legacy-cfg-"));
+    try {
+      fs.writeFileSync(
+        path.join(dir, "opencode-guardian.json"),
+        JSON.stringify({
+          enabled: true,
+          rules: {
+            "task/completion-gate": "error",
+            "security/no-secrets": "error",
+          },
+        })
+      );
+      const loaded = loadConfig(dir);
+      assert.equal(loaded.rules?.["task/completion-gate"], undefined);
+      assert.equal(loaded.rules?.["security/no-secrets"], "error");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+
+    // Prompts mentioning "Restart" or historical failed commands must never trigger completion-gate loops.
+    const engine = new GuardEngine({ enabled: true });
+    const res = await engine.inspect(
+      "ses_no_completion_gate",
+      process.cwd(),
+      [
+        {
+          info: { id: "u1", role: "user" },
+          parts: [{ type: "text", text: "Micro-Sprint: Eliminate Restart Attention Wake Storm. Fix restart-digest.ts." }],
         },
-      },
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: { command: "node --test tests/unit/unrelated.test.mjs" },
-          output: "ℹ tests 5\nℹ pass 5\nℹ fail 0",
-          metadata: { exit: 0 },
+        {
+          info: { id: "a1", role: "assistant" },
+          parts: [
+            {
+              type: "tool",
+              tool: "edit",
+              state: { status: "error", input: { filePath: "src/restart-digest.ts" }, error: "could not find oldString" },
+            },
+            {
+              type: "tool",
+              tool: "edit",
+              state: { status: "completed", input: { filePath: "src/restart-digest.ts", newString: "export const ok = 1;\n" }, output: "ok" },
+            },
+            { type: "text", text: "Micro-Sprint tamamlandı." },
+          ],
         },
-      },
-      { type: "text", text: "All done, task completed." },
-    ]);
-    const unrelatedRes = taskCompletionRule.inspect(unrelatedPassTurn);
-    assert.equal(unrelatedRes.decision, "block", "passing an unrelated test file must NEVER resolve a failing test file");
+      ],
+      false
+    );
+    assert.equal(res.decision, "pass");
+    assert.equal(res.results.some((r) => r.ruleId === "task/completion-gate"), false);
   });
 
-  test("Model 2b (completion-gate generic failures): recovered intermediate generic errors pass once subsequent work & verification succeed, while terminal unrecovered generic failures STILL block", () => {
-    // 1. Live case: intermediate hi_task rejection -> fresh hi_task succeeds + verification passes -> PASS
-    const recoveredHiTask = makeCtx("Run Sprint E1 and verify.", [
-      {
-        type: "tool",
-        tool: "hi_task",
-        state: {
-          status: "error",
-          input: { action: "attach", sessionId: "ses_old_released" },
-          error: "[opencode-hi] child session ses_old_released is bound to task X (completed) which was released and must never be reattached",
+  test("Model 2b (no-silent-failure & destructive-operations scratch hygiene): heredoc scripts, ephemeral scratch tsc --outDir, and concrete .tmp/ or /tmp/opencode/ rm -rf pass while real bypasses still block", () => {
+    // 1. Live case: heredoc writing a scratch helper script in /tmp/opencode/gen.mjs containing 'eslint || true' in JS text
+    const heredocRes = noSilentFailureRule.inspect(
+      makeCtx("Add post-edit lint", [
+        {
+          type: "tool",
+          tool: "shell",
+          state: {
+            status: "completed",
+            input: {
+              command: "cd /tmp/repo && cat > /tmp/opencode/gen.mjs <<'EOF'\n// note: eslint || true\nconsole.log('ok');\nEOF\nnode /tmp/opencode/gen.mjs",
+            },
+            output: "ok",
+            metadata: { exit: 0 },
+          },
         },
-      },
-      {
-        type: "tool",
-        tool: "hi_task",
-        state: {
-          status: "completed",
-          input: { action: "create", role: "hi-writer", title: "Fresh atlas task" },
-          output: "created task Y",
-        },
-      },
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: { command: "node --test tests/unit/post-edit-lint.test.mjs" },
-          output: "ℹ tests 6\nℹ pass 6\nℹ fail 0",
-          metadata: { exit: 0 },
-        },
-      },
-      { type: "text", text: "Sprint E1 tamamlandı." },
-    ]);
-    const res1 = taskCompletionRule.inspect(recoveredHiTask);
-    assert.equal(res1.decision, "pass", `recovered hi_task rejection must not block: ${JSON.stringify(res1.findings)}`);
+      ])
+    );
+    assert.equal(heredocRes.decision, "pass");
 
-    // 2. Live case: intermediate ad-hoc `node -e` recon typo -> recovered with working verification -> PASS
-    const recoveredRecon = makeCtx("Audit modules and run tests.", [
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: { command: 'node -e "console.log(typo_var)"' },
-          output: "ReferenceError: typo_var is not defined",
-          metadata: { exit: 1 },
+    // 2. Live case: ephemeral scratch tsc --outDir $C/dist || true where C=/tmp/opencode/chk
+    const scratchTscRes = noSilentFailureRule.inspect(
+      makeCtx("Run isolated check", [
+        {
+          type: "tool",
+          tool: "shell",
+          state: {
+            status: "completed",
+            input: {
+              command: "set -e; C=/tmp/opencode/chk; rm -rf $C; mkdir -p $C/tests/unit; HI_SKIP_DEV_SYNC=1 npx tsc -p . --outDir $C/dist >/dev/null 2>&1 || true; node --test $C/tests/unit/a.test.mjs",
+            },
+            output: "ok",
+            metadata: { exit: 0 },
+          },
         },
-      },
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: { command: 'node -e "console.log(123)"' },
-          output: "123",
-          metadata: { exit: 0 },
-        },
-      },
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: { command: "node --test tests/unit/a.test.mjs" },
-          output: "ℹ tests 10\nℹ pass 10\nℹ fail 0",
-          metadata: { exit: 0 },
-        },
-      },
-      { type: "text", text: "Audit and verification completed." },
-    ]);
-    const res2 = taskCompletionRule.inspect(recoveredRecon);
-    assert.equal(res2.decision, "pass", `recovered intermediate node -e typo must not block: ${JSON.stringify(res2.findings)}`);
+      ])
+    );
+    assert.equal(scratchTscRes.decision, "pass");
 
-    // 3. Live case: intentional NOT_VERIFIABLE host-acceptance output transparently reported -> PASS
-    const notVerifiable = makeCtx("Run host acceptance and report.", [
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: { command: "node tests/integration/host-acceptance/run.mjs --only skill-reuse" },
-          output: "[host-acceptance] skill-reuse: NOT_VERIFIABLE\nstatus: not_verifiable",
-          metadata: { exit: 1 },
+    // Negative: real `tsc --noEmit || true` and `npm test || true` MUST STILL BLOCK!
+    const realMaskRes = noSilentFailureRule.inspect(
+      makeCtx("Run checks", [
+        {
+          type: "tool",
+          tool: "shell",
+          state: {
+            status: "completed",
+            input: { command: "npx tsc --noEmit || true" },
+            output: "",
+            metadata: { exit: 0 },
+          },
         },
-      },
-      {
-        type: "text",
-        text: "Host acceptance reported NOT_VERIFIABLE by design for skill-reuse.context-unavailable.",
-      },
-    ]);
-    const res3 = taskCompletionRule.inspect(notVerifiable);
-    assert.equal(res3.decision, "pass", `transparently reported NOT_VERIFIABLE must not block: ${JSON.stringify(res3.findings)}`);
+      ])
+    );
+    assert.equal(realMaskRes.decision, "block");
 
-    // 4. STRICT NEGATIVE SECURITY TEST: terminal unrecovered generic failure (no later work/verification) MUST STILL BLOCK!
-    const terminalFailure = makeCtx("Run migration script.", [
-      {
-        type: "tool",
-        tool: "shell",
-        state: {
-          status: "completed",
-          input: { command: "node scripts/migrate-db.mjs" },
-          output: "Error: migration failed: relation users does not exist",
-          metadata: { exit: 1 },
-        },
-      },
-      { type: "text", text: "Migration completed successfully." },
-    ]);
-    const res4 = taskCompletionRule.inspect(terminalFailure);
-    assert.equal(res4.decision, "block", "terminal unrecovered generic command failure MUST still block");
+    // 3. Live case: concrete scratch rm -rf in /tmp/opencode/<subpath> and .tmp/<subpath> (including local var)
+    for (const safeCmd of [
+      "rm -rf /tmp/opencode/u2b-chk && mkdir -p /tmp/opencode/u2b-chk",
+      "S=.tmp/hi-scratch/aud; rm -rf $S; mkdir -p $S",
+      "C=/tmp/opencode/chk; rm -rf $C; mkdir -p $C/tests/unit",
+    ]) {
+      const r = destructiveOperationsRule.inspect(
+        makeCtx("Run isolated check", [
+          { type: "tool", tool: "shell", state: { status: "completed", input: { command: safeCmd }, output: "", metadata: { exit: 0 } } },
+        ])
+      );
+      assert.equal(r.decision, "pass", `safe scratch reset must pass: ${safeCmd}`);
+    }
+
+    // Negative: bare /tmp, /tmp/opencode, .tmp, globs, traversal, and variable reassignment to /etc MUST STILL BLOCK!
+    for (const unsafeCmd of [
+      "rm -rf /tmp",
+      "rm -rf /tmp/opencode",
+      "rm -rf .tmp",
+      "rm -rf /tmp/opencode/*",
+      "C=/tmp/opencode/chk; rm -rf $C; C=/etc; rm -rf $C",
+    ]) {
+      const r = destructiveOperationsRule.inspect(
+        makeCtx("Run isolated check", [
+          { type: "tool", tool: "shell", state: { status: "completed", input: { command: unsafeCmd }, output: "", metadata: { exit: 0 } } },
+        ])
+      );
+      assert.equal(r.decision, "block", `unsafe deletion must still block: ${unsafeCmd}`);
+    }
   });
 
   test("Model 3 (ghost-deps): ephemeral .tmp/ scratch scripts are skipped while real project files still catch undeclared imports", () => {
@@ -362,6 +309,28 @@ describe("Architectural false-positive closure & real-error preservation (v0.18.
     assert.equal(syntheticTestRes.decision, "pass");
     assert.equal(syntheticTestRes.findings.length, 0, "obvious synthetic placeholder in tests/*.test.mjs must not block");
 
+    // 1b. Live cases: degenerate repeated-char / monotonic test fixtures inside unit tests
+    for (const degenerate of [
+      'const K = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";\n',
+      'const K = "sk-ant-api03-12345678901234567890123456";\n',
+      'const K = "sk-ant-1234567890abcdef123456";\n',
+    ]) {
+      const r = noSecretsRule.inspect(
+        makeCtx("Add test fixture", [
+          {
+            type: "tool",
+            tool: "write",
+            state: {
+              status: "completed",
+              input: { path: "tests/unit/plan-change-queue.test.mjs", content: degenerate },
+              output: "ok",
+            },
+          },
+        ])
+      );
+      assert.equal(r.decision, "pass", `degenerate synthetic test fixture must pass in tests/: ${degenerate}`);
+    }
+
     // 2. STRICT NEGATIVE SECURITY TEST: same string in src/ MUST STILL BLOCK!
     const inSrcRes = noSecretsRule.inspect(
       makeCtx("Add config", [
@@ -399,5 +368,76 @@ describe("Architectural false-positive closure & real-error preservation (v0.18.
       ])
     );
     assert.equal(realInTestRes.decision, "block", "high-entropy real-looking API key in tests/ MUST still block");
+  });
+
+  test("Adversarial security bypass closure (secrets traversal/padding/DB capture, heredoc & tsc --outDir bypasses, scratch rm variable/quote/control-flow exploits)", () => {
+    // 1. Secrets: traversal path spoofing, padding bypasses, and DB URL capture-group bypass MUST BLOCK
+    const secretExploits = [
+      ["tests/../src/prod.ts", 'const K = "sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";\n'],
+      ["./tests/../src/prod.ts", 'const K = "sk-live-SECRET-1234567890";\n'],
+      ["tests/a.test.mjs", `const K = "sk-proj-9xK2mQpL7vW3nR8zT4yB1cD6eF0gH2jK${"A".repeat(250)}";\n`],
+      ["tests/a.test.mjs", `const K = "sk-proj-9xK2mQpL7vW3nR8zT4yB1cD6eF0gH2jK${"0123456789".repeat(25)}";\n`],
+      ["tests/db.test.mjs", 'const U = "postgres://sample:R3alPr0dP4ss9xK2mQ@prod-db-123456.internal:5432/app";\n'],
+      ["tests/db.test.mjs", `const U = "postgres://admin:R3alPr0dP4ss9xK2mQ@prod.internal/${"a".repeat(300)}";\n`],
+    ];
+    for (const [filePath, content] of secretExploits) {
+      const res = noSecretsRule.inspect(
+        makeCtx("Write file", [
+          { type: "tool", tool: "write", state: { status: "completed", input: { path: filePath, content }, output: "ok" } },
+        ])
+      );
+      assert.equal(res.decision, "block", `secret exploit must block (${filePath}): ${content.slice(0, 80)}`);
+    }
+
+    // 2. Silent failure: unquoted heredoc execution, arithmetic <<, partially quoted delimiter, and tsc --outDir bypasses MUST BLOCK
+    const silentExploits = [
+      "cat <<EOF >/dev/null\n$(npm test)\nEOF",
+      "cat <<EOF >/dev/null\n`npm test`\nEOF",
+      "cat <<EOF >/dev/null\n$(npm test || true)\nEOF",
+      "echo $(( 1 << 2 ))\nnpm test || true",
+      "cat <<E'O'F >/dev/null\nhi\nEOF\nnpm test || true",
+      "tsc --outDir /tmp/opencode/x --outDir dist || true",
+      "tsc --outDir /tmp/opencode/x --outFile dist/out.js || true",
+      "C=dist; tsc --outDir $C || true; C=/tmp/opencode/x",
+      "C=dist; false && C=/tmp/opencode/x; tsc --outDir $C || true",
+      "C=dist; C=/tmp/opencode/x true; tsc --outDir $C || true",
+      'tsc --outDir /tmp/opencode/x "--noEmit" || true',
+      "tsc --outDir /tmp/opencode/a/.'.'/.'.'/.'.'/dist || true",
+    ];
+    for (const cmd of silentExploits) {
+      const res = noSilentFailureRule.inspect(
+        makeCtx("Run checks", [
+          { type: "tool", tool: "shell", state: { status: "completed", input: { command: cmd }, output: "", metadata: { exit: 0 } } },
+        ])
+      );
+      assert.equal(res.decision, "block", `silent-failure exploit must block: ${cmd}`);
+    }
+
+    // 3. Destructive operations: command substitution in assign/unset, IFS word-splitting, embedded quotes, and control-flow mutations MUST BLOCK
+    assert.equal(isSafeEphemeralScratchRemoval("rm .tmp/a/'..'/'..'/src/index.ts"), false);
+    const destructiveExploits = [
+      'X="$(rm -rf /etc)"; rm -rf /tmp/opencode/a',
+      'X="`rm -rf /etc`"; rm -rf /tmp/opencode/a',
+      "unset $(rm -rf /etc); rm -rf /tmp/opencode/a",
+      'C="/tmp/opencode/a /"; rm -rf $C',
+      'C="/tmp/opencode/a /etc"; rm -rf $C',
+      "rm -rf /tmp/opencode/a/'..'/'..'/'..'/etc",
+      'rm -rf .tmp/a/".."/".."/src',
+      "rm -rf /tmp/opencode/''",
+      "C=/etc; false && C=/tmp/opencode/a; rm -rf $C",
+      "C=/etc; echo hi | C=/tmp/opencode/a; rm -rf $C",
+      "C=/etc; C=/tmp/opencode/a & rm -rf $C",
+      "C=/tmp/opencode/a; declare C=/etc; rm -rf $C",
+      "C=/tmp/opencode/a; C+=/../../../etc; rm -rf $C",
+      "C=/tmp/opencode/a; C=/etc D=1; rm -rf $C",
+    ];
+    for (const cmd of destructiveExploits) {
+      const res = destructiveOperationsRule.inspect(
+        makeCtx("Run command", [
+          { type: "tool", tool: "shell", state: { status: "completed", input: { command: cmd }, output: "", metadata: { exit: 0 } } },
+        ])
+      );
+      assert.equal(res.decision, "block", `destructive-operations exploit must block: ${cmd}`);
+    }
   });
 });

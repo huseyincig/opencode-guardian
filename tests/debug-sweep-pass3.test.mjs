@@ -12,7 +12,6 @@ import { sanitizeObject, sanitizeString } from "../dist/secrets/sanitizer.js";
 import { findAllSecretsInCode } from "../dist/rules/no-secrets.js";
 import { noStubsRule } from "../dist/rules/no-stubs.js";
 import { destructiveOperationsRule } from "../dist/rules/destructive-operations.js";
-import { taskCompletionRule } from "../dist/rules/task-completion.js";
 import { circuitBreakerRule } from "../dist/rules/circuit-breaker.js";
 import { noSilentFailureRule } from "../dist/rules/no-silent-failure.js";
 import { noGhostDepsRule } from "../dist/rules/no-ghost-deps.js";
@@ -287,7 +286,7 @@ describe("Debug Sweep Pass-3 — P0/P1/P2 Closure", () => {
     assert.equal(sanitizeObject({ buf: Buffer.from(s) }).sanitized.buf.toString("utf8").includes("TAIL_SECRET_LEAKED_999"), false);
   });
 
-  test("S-P3-2, S-P3-3, S-P3-4, S-P3-7, S-P3-8, S-P3-10: stubs heredoc, destructive-operations, task-completion, circuit-breaker, no-silent-failure, ghost-deps, shortcuts", () => {
+  test("S-P3-2, S-P3-3, S-P3-4, S-P3-7, S-P3-8, S-P3-10: stubs heredoc, destructive-operations, circuit-breaker, no-silent-failure, ghost-deps, shortcuts", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guardian-p3-rules-"));
     try {
       fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "app", dependencies: {} }));
@@ -338,45 +337,6 @@ describe("Debug Sweep Pass-3 — P0/P1/P2 Closure", () => {
         ];
         assert.equal(destructiveOperationsRule.inspect({ sessionID: "s-d2", directory: dir, currentTurn: turn, history: turn, evidence: collectTurnEvidence(turn, dir), ruleConfig: {}, isSubagent: false }).decision, "block", badCmd);
       }
-
-      // S-P3-4 & S-P3-7: task-completion `:strict` / `:e2e` boundary, `vitest` -> `vitest run`, piped diff/grep
-      const strictFailTurn = [
-        { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Check types" }] },
-        {
-          info: { id: "a1", role: "assistant" },
-          parts: [
-            { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm run typecheck:strict" }, output: "TS error", exitCode: 1, metadata: { exit: 1 } } },
-            { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npm run typecheck" }, output: "ok", exitCode: 0, metadata: { exit: 0 } } },
-            { type: "text", text: "Done." },
-          ],
-        },
-      ];
-      assert.equal(taskCompletionRule.inspect({ sessionID: "s-tc1", directory: dir, currentTurn: strictFailTurn, history: strictFailTurn, evidence: collectTurnEvidence(strictFailTurn, dir), ruleConfig: {}, isSubagent: false }).decision, "block");
-
-      const vitestResolveTurn = [
-        { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Fix auth" }] },
-        {
-          info: { id: "a1", role: "assistant" },
-          parts: [
-            { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npx vitest tests/auth.test.ts" }, output: "1 failing", exitCode: 1, metadata: { exit: 1 } } },
-            { type: "tool", tool: "bash", state: { status: "completed", input: { command: "npx vitest run" }, output: "5 passing", exitCode: 0, metadata: { exit: 0 } } },
-            { type: "text", text: "Task completed." },
-          ],
-        },
-      ];
-      assert.equal(taskCompletionRule.inspect({ sessionID: "s-tc2", directory: dir, currentTurn: vitestResolveTurn, history: vitestResolveTurn, evidence: collectTurnEvidence(vitestResolveTurn, dir), ruleConfig: {}, isSubagent: false }).decision, "pass");
-
-      const pipedDiffTurn = [
-        { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Patch" }] },
-        {
-          info: { id: "a1", role: "assistant" },
-          parts: [
-            { type: "tool", tool: "bash", state: { status: "completed", input: { command: "diff a.txt b.txt | patch -p1" }, output: "Hunk #1 FAILED at 10.", exitCode: 1, metadata: { exit: 1 } } },
-            { type: "text", text: "Done." },
-          ],
-        },
-      ];
-      assert.equal(taskCompletionRule.inspect({ sessionID: "s-tc3", directory: dir, currentTurn: pipedDiffTurn, history: pipedDiffTurn, evidence: collectTurnEvidence(pipedDiffTurn, dir), ruleConfig: {}, isSubagent: false }).decision, "block");
 
       const pipedCbTurn = [
         { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Migrate" }] },

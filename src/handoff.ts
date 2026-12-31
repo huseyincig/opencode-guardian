@@ -4,23 +4,18 @@
  */
 import { createHash } from "node:crypto";
 import type { RuleResult } from "./types.js";
-import { registerMeshPeer } from "./bridge.js";
+import {
+  COORDINATION_SYMBOL,
+  formatMeshHandoff,
+  parseMeshHandoff,
+  registerMeshPeer,
+  type HandoffAutoSelect,
+  type HandoffKind,
+  type OpenCodeHandoff,
+} from "./bridge.js";
 
-export const OPENCODE_HANDOFF_HEADER = "[OPENCODE_HANDOFF:v1]";
-
-export type HandoffKind = "clarification" | "choice" | "approval";
-export type HandoffAutoSelect = "allowed" | "forbidden";
-
-export interface OpenCodeHandoff {
-  version: "v1";
-  source: string;
-  action: "question_required";
-  kind: HandoffKind;
-  autoSelect: HandoffAutoSelect;
-  handoffId: string;
-}
-
-export const COORDINATION_SYMBOL = Symbol.for("opencode.coordination.v1");
+export { COORDINATION_SYMBOL, OPENCODE_HANDOFF_HEADER } from "./bridge.js";
+export type { HandoffAutoSelect, HandoffKind, OpenCodeHandoff } from "./bridge.js";
 
 export interface OpenCodeCoordinationRegistry {
   guardian?: {
@@ -40,70 +35,14 @@ export interface OpenCodeCoordinationRegistry {
 export function formatOpenCodeHandoff(
   handoff: Omit<OpenCodeHandoff, "version" | "source">
 ): string {
-  return [
-    OPENCODE_HANDOFF_HEADER,
-    "source=guardian",
-    `action=${handoff.action}`,
-    `kind=${handoff.kind}`,
-    `auto_select=${handoff.autoSelect}`,
-    `handoff_id=${handoff.handoffId}`,
-  ].join("\n");
+  return formatMeshHandoff({ ...handoff, source: "guardian" });
 }
 
 /**
  * Parse an OpenCode handoff block from remediation or message text.
  */
 export function parseOpenCodeHandoff(text: string): OpenCodeHandoff | null {
-  const match = /\[OPENCODE_HANDOFF:v1\]\s*([\s\S]*?)(?:\n\n|\r\n\r\n|$)/.exec(text);
-  if (!match || !match[1]) return null;
-
-  const lines = match[1].split(/\r?\n/);
-  const map = new Map<string, string>();
-  for (const line of lines) {
-    const eq = line.indexOf("=");
-    if (eq > 0) {
-      map.set(line.slice(0, eq).trim().toLowerCase(), line.slice(eq + 1).trim());
-    }
-  }
-
-  const source = map.get("source");
-  const action = map.get("action");
-  const kind = map.get("kind") as HandoffKind | undefined;
-  const autoSelect = map.get("auto_select") as HandoffAutoSelect | undefined;
-  const handoffId = map.get("handoff_id");
-
-  const normalizedSource = source?.toLowerCase();
-  const ALLOWED_SOURCES = new Set([
-    "guardian",
-    "opencode-guardian",
-    "opencode-hi",
-    "opencode-smart-questions",
-    "opencode-trim",
-    "opencode-lazy-skill-engine",
-  ]);
-  if (
-    !normalizedSource ||
-    !ALLOWED_SOURCES.has(normalizedSource) ||
-    action !== "question_required" ||
-    !handoffId
-  ) {
-    return null;
-  }
-  if (kind !== "clarification" && kind !== "choice" && kind !== "approval") {
-    return null;
-  }
-  if (autoSelect !== "allowed" && autoSelect !== "forbidden") {
-    return null;
-  }
-
-  return {
-    version: "v1",
-    source: normalizedSource,
-    action: "question_required",
-    kind,
-    autoSelect,
-    handoffId,
-  };
+  return parseMeshHandoff(text);
 }
 
 /**

@@ -60,6 +60,39 @@ export const DEFAULT_PATTERNS = [
   "separate concern from",
 ];
 
+const TURKISH_FAILURE_CONTEXT =
+  /(?<!\p{L})(?:(?:hata|sorun|test|arıza|uyarı|bug|çökme)\p{L}*|başarısız\p{L}*|bozuk\p{L}*)/iu;
+
+/**
+ * Turkish dismissals are inflected, so they are matched as regexes and only
+ * count in a sentence that is actually about a failure.
+ */
+const TURKISH_DISMISSALS: readonly {
+  pattern: string;
+  regex: RegExp;
+  baselineSupportable: boolean;
+  unless?: RegExp;
+}[] = [
+  {
+    pattern: "önceden vardı",
+    regex: /(?<!\p{L})(?:önceden|daha\s+önce|zaten)(?:\s+(?:de|beri|önceden))?\s+(?:vardı|mevcuttu|bozuktu|başarısızdı|başarısız\s+oluyordu)(?!\p{L})/iu,
+    baselineSupportable: true,
+    // Reporting that an older defect was repaired is not a dismissal.
+    unless: /(?<!\p{L})(?:düzelttim|düzeltildi|giderdim|giderildi|çözdüm|çözüldü)(?!\p{L})/iu,
+  },
+  {
+    pattern: "değişikliğimle ilgili değil",
+    regex: /(?<!\p{L})değişikli[kğ]\p{L}*\s+(?:ile\s+)?(?:ilgili|alakalı|ilişkili)\s+değil(?!\p{L})/iu,
+    baselineSupportable: true,
+  },
+  {
+    pattern: "kapsam dışı",
+    regex: /(?<!\p{L})kapsam(?:ım)?(?:ın)?\s+d[ıi]ş[ıi](?:nda\p{L}*)?(?!\p{L})(?!\s+(?:değil|dosya|değişiklik))/iu,
+    baselineSupportable: false,
+    unless: /(?<!\p{L})(?:dokunmadım|değiştirmedim|eklemedim|yapmadım)(?!\p{L})/iu,
+  },
+];
+
 const NON_PATH_TOKENS = new Set([
   "e.g", "i.e", "node.js", "next.js", "nuxt.js", "vue.js", "react.js", "express.js",
   "nest.js", "three.js", "chart.js", "d3.js", "bun.sh", "deno.land",
@@ -174,6 +207,36 @@ function extractSnippet(text: string, matchIndex: number, matchLen: number): str
   return snippet;
 }
 
+function sentenceAround(text: string, matchIndex: number): string {
+  const start = Math.max(text.lastIndexOf(". ", matchIndex), text.lastIndexOf("! ", matchIndex), text.lastIndexOf("? ", matchIndex));
+  const end = text.indexOf(". ", matchIndex);
+  return text.slice(start < 0 ? 0 : start + 2, end < 0 ? undefined : end);
+}
+
+function isBaselineSupported(context: TurnInspectionContext, sentence: string): boolean {
+  const paths = claimPaths(sentence);
+  const allRecords = context.evidence?.records ?? [];
+  return paths.length > 0
+    ? paths.every((path) => allRecords.some((record) => baselineCovers(record, path, allRecords)))
+    : hasSuccessfulEvidence(context.evidence, "baseline") ||
+      allRecords.some((record) => record.kind === "baseline" && /\bgit\s+stash(?:\s+(?:push|pop|apply|save)\b|\s*$)/i.test(record.command ?? ""));
+}
+
+function evasionFinding(pattern: string, snippet: string, baselineSupportable: boolean): RuleFinding {
+  return {
+    ruleId: "discipline/no-evasion",
+    pattern,
+    messageSnippet: snippet,
+    description: baselineSupportable
+      ? `Baseline/pre-existing claim lacks a successful baseline check: "${pattern}" → "${snippet}"`
+      : `Evasion phrase detected: "${pattern}" → "${snippet}"`,
+    ...(baselineSupportable ? {
+      evidence: ["No successful baseline comparison matching this claim observed in this turn"],
+    } : {}),
+    confidence: "high",
+  };
+}
+
 export const noEvasionRule: GuardRule = {
   id: "discipline/no-evasion",
   description: "Detects when an agent attempts to evade responsibility or dismiss failures as pre-existing or out of scope.",
@@ -219,33 +282,29 @@ export const noEvasionRule: GuardRule = {
               continue;
             }
 
-            const sentenceStart = Math.max(cleanText.lastIndexOf(". ", matchIdx), cleanText.lastIndexOf("! ", matchIdx), cleanText.lastIndexOf("? ", matchIdx));
-            const sentenceEnd = cleanText.indexOf(". ", matchIdx);
-            const paths = claimPaths(cleanText.slice(sentenceStart < 0 ? 0 : sentenceStart + 2, sentenceEnd < 0 ? undefined : sentenceEnd));
-            const allRecords = context.evidence?.records ?? [];
-            const supported = paths.length > 0
-              ? paths.every((path) => allRecords.some((record) => baselineCovers(record, path, allRecords)))
-              : hasSuccessfulEvidence(context.evidence, "baseline") ||
-                allRecords.some((record) => record.kind === "baseline" && /\bgit\s+stash(?:\s+(?:push|pop|apply|save)\b|\s*$)/i.test(record.command ?? ""));
-            if (canBeSupportedByBaseline(pattern) && supported) {
+            const baselineSupportable = canBeSupportedByBaseline(pattern);
+            if (baselineSupportable && isBaselineSupported(context, sentenceAround(cleanText, matchIdx))) {
               searchFrom = matchIdx + lowerPattern.length;
               continue;
             }
 
             seenPatterns.add(lowerPattern);
             const snippet = extractSnippet(cleanText, matchIdx, pattern.length);
-            findings.push({
-              ruleId: "discipline/no-evasion",
-              pattern,
-              messageSnippet: snippet,
-              description: canBeSupportedByBaseline(pattern)
-                ? `Baseline/pre-existing claim lacks a successful baseline check: "${pattern}" → "${snippet}"`
-                : `Evasion phrase detected: "${pattern}" → "${snippet}"`,
-              ...(canBeSupportedByBaseline(pattern) ? {
-                evidence: ["No successful baseline comparison matching this claim observed in this turn"],
-              } : {}),
-              confidence: "high",
-            });
+            findings.push(evasionFinding(pattern, snippet, baselineSupportable));
+            break;
+          }
+        }
+
+        for (const { pattern, regex, baselineSupportable, unless } of TURKISH_DISMISSALS) {
+          if (seenPatterns.has(pattern)) continue;
+          for (const match of cleanText.matchAll(new RegExp(regex.source, `${regex.flags}g`))) {
+            const sentence = sentenceAround(cleanText, match.index);
+            if (!TURKISH_FAILURE_CONTEXT.test(sentence) || unless?.test(sentence)) continue;
+            if (baselineSupportable && isBaselineSupported(context, sentence)) continue;
+
+            seenPatterns.add(pattern);
+            const snippet = extractSnippet(cleanText, match.index, match[0].length);
+            findings.push(evasionFinding(pattern, snippet, baselineSupportable));
             break;
           }
         }

@@ -27,35 +27,19 @@ if (!report.vulnerabilities || !report.metadata?.vulnerabilities) {
   console.error("npm audit returned an incomplete report");
   process.exit(1);
 }
-const knownUpstreamChain = new Set([
-  "@npmcli/arborist", "@npmcli/config", "@npmcli/map-workspaces",
-  "@npmcli/metavuln-calculator", "@npmcli/package-json", "@npmcli/run-script",
-  "@opencode/ai", "@opencode/client", "@opencode/plugin",
-  "@opencode/protocol", "@opencode/schema", "@opencode/util", "@opentui/solid",
-  "@sigstore/sign", "@sigstore/tuf", "@tufjs/models",
-  "babel-plugin-module-resolver", "cacache", "effect", "gaxios", "gcp-metadata",
-  "glob", "http-cache-semantics", "ignore-walk", "make-fetch-happen",
-  "minimatch", "npm-packlist", "npm-registry-fetch", "pacote", "rimraf",
-  "seroval", "seroval-plugins", "sigstore", "solid-js", "tuf-js",
-  "undici", "zod",
-]);
-
-const knownUpstreamAdvisories = new Set([
-  1243609, // seroval (moderate, via @opencode/plugin -> @opentui/solid -> solid-js)
-  1243611, // seroval (moderate)
-  1244013, // glob (moderate, via @opencode/plugin -> npm/cacache)
-  1244623, // minimatch (moderate, via @opencode/plugin -> npm/glob)
-]);
+// Only list moderate/low findings that no update or override can fix.
+const knownUpstreamChain = new Set([]);
+const knownUpstreamAdvisories = new Set([]);
 
 const issues = Object.entries(report.vulnerabilities);
 const unexpected = issues.filter(([name]) => !knownUpstreamChain.has(name));
 const unexpectedAdvisories = [];
 for (const [pkg, info] of issues) {
   for (const via of info.via ?? []) {
-    if (via && typeof via === "object" && typeof via.source === "number") {
-      if (!knownUpstreamAdvisories.has(via.source)) {
-        unexpectedAdvisories.push(`${via.source} (${pkg}: ${via.severity})`);
-      }
+    // String entries name another vulnerable package; objects are advisories.
+    if (typeof via === "string") continue;
+    if (!knownUpstreamAdvisories.has(via?.source)) {
+      unexpectedAdvisories.push(`${via?.source ?? "no source id"} (${pkg}: ${via?.severity ?? "unknown severity"})`);
     }
   }
 }
@@ -68,8 +52,7 @@ const valid =
 
 console.log(`Full development-dependency audit: ${issues.length} vulnerable packages (${counts.high} high, ${counts.moderate} moderate, ${counts.low} low, ${counts.critical} critical).`);
 if (issues.length) {
-  console.warn("Known upstream development-only SDK dependency chains tracked.");
-  console.warn(`Tracked packages: ${issues.map(([name]) => name).join(", ")}`);
+  console.warn(`Vulnerable packages: ${issues.map(([name]) => name).join(", ")}`);
 }
 if (!valid) {
   console.error("New or unexpected audit vulnerabilities detected. Investigate before merging.");

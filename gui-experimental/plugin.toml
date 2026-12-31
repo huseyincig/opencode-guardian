@@ -1,0 +1,8 @@
+id = "opencode-guardian"
+name = "OpenCode Guardian"
+version = "0.20.0"
+contract = "1.23"
+description = "Deterministic preflight protection, multi-layer secret redaction, and 13-rule agent discipline & verification telemetry."
+entry = "init.js"
+os = ["windows", "macos", "linux"]
+capabilities = ["server-rpc"]

@@ -3,6 +3,9 @@ export const GUARDIAN_INTERVENTION_RPC_METHOD = "latest";
 export const GUARDIAN_INTERVENTION_CLEAR_RPC_METHOD = "clear";
 export const GUARDIAN_STATUS_RPC_METHOD = "status";
 export const GUARDIAN_RESET_RPC_METHOD = "reset";
+export const GUARDIAN_SNAPSHOT_RPC_METHOD = "snapshot";
+export const GUARDIAN_UPDATE_RPC_METHOD = "update";
+export const GUARDIAN_CONFIGURE_RPC_METHOD = "configure";
 const defineRpc = (definition) => definition;
 export const GUARDIAN_INTERVENTION_RPC_DEFINITION = defineRpc({
     id: GUARDIAN_INTERVENTION_RPC_ID,
@@ -81,6 +84,83 @@ export const GUARDIAN_INTERVENTION_RPC_DEFINITION = defineRpc({
                     message: { type: "string" },
                 },
                 required: ["ok", "title", "message"],
+                additionalProperties: false,
+            },
+        },
+        [GUARDIAN_SNAPSHOT_RPC_METHOD]: {
+            input: {
+                type: "object",
+                properties: {
+                    sessionID: { type: "string", minLength: 1, maxLength: 256 },
+                    directory: { type: "string", minLength: 1, maxLength: 4096 },
+                    refresh: { type: "boolean" },
+                },
+                required: ["sessionID"],
+                additionalProperties: false,
+            },
+            output: {
+                type: "object",
+                properties: {
+                    ok: { type: "boolean" },
+                    snapshot: { type: "object" },
+                },
+                required: ["ok"],
+                additionalProperties: false,
+            },
+        },
+        [GUARDIAN_UPDATE_RPC_METHOD]: {
+            input: {
+                type: "object",
+                properties: {
+                    confirm: { type: "boolean" },
+                    directory: { type: "string", minLength: 1, maxLength: 4096 },
+                },
+                required: ["confirm"],
+                additionalProperties: false,
+            },
+            output: {
+                type: "object",
+                properties: {
+                    ok: { type: "boolean" },
+                    status: { type: "string", enum: ["updated", "up_to_date", "pinned", "unsupported", "in_progress", "failed"] },
+                    current: { type: "string" },
+                    latest: { type: "string" },
+                    restartRequired: { type: "boolean" },
+                    command: { type: "string" },
+                    message: { type: "string" },
+                },
+                required: ["ok", "status", "message"],
+                additionalProperties: false,
+            },
+        },
+        [GUARDIAN_CONFIGURE_RPC_METHOD]: {
+            input: {
+                type: "object",
+                properties: {
+                    sessionID: { type: "string", minLength: 1, maxLength: 256 },
+                    directory: { type: "string", minLength: 1, maxLength: 4096 },
+                    rules: {
+                        type: "object",
+                        additionalProperties: { type: "string", enum: ["error", "warn", "off"] },
+                    },
+                    secretsEnabled: { type: "boolean" },
+                    preflightMode: { type: "string", enum: ["disabled", "critical", "strict"] },
+                    remediationBudget: { type: "integer", minimum: 0, maximum: 5 },
+                    telemetryLevel: { type: "string", enum: ["violations", "all", "off"] },
+                    resetDefaults: { type: "boolean" },
+                },
+                additionalProperties: false,
+            },
+            output: {
+                type: "object",
+                properties: {
+                    ok: { type: "boolean" },
+                    restartRequired: { type: "boolean" },
+                    message: { type: "string" },
+                    overridden: { type: "array", items: { type: "string" } },
+                    snapshot: { type: "object" },
+                },
+                required: ["ok", "restartRequired", "message"],
                 additionalProperties: false,
             },
         },

@@ -78,7 +78,7 @@ function makeWriteTurn(filePath, content, directory) {
 }
 
 describe("Debug Sweep Pass-4 — Final Hardening Closure", () => {
-  test("L1-1 & L1-2: standby dispose awaits async promoted reg.dispose() and uses shared mesh state", async () => {
+  test("L1-1 & L1-2: promotion awaits the disposed standby's async reg.dispose() and uses shared mesh state", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guardian-p4-rpc-"));
     try {
       let releaseRegB;
@@ -106,24 +106,23 @@ describe("Debug Sweep Pass-4 — Final Hardening Closure", () => {
           };
         },
       });
-      const pA = dA();
-      await new Promise((r) => setTimeout(r, 10));
-      let dBResolved = false;
-      const pB = dB().then(() => {
-        dBResolved = true;
+      let dAResolved = false;
+      const pA = dA().then(() => {
+        dAResolved = true;
       });
       await new Promise((r) => setTimeout(r, 10));
+      await dB();
       releaseRegB?.();
       await new Promise((r) => setTimeout(r, 15));
-      assert.equal(dBResolved, false, "dB() must wait until async promoted reg.dispose() finishes");
+      assert.equal(dAResolved, false, "promotion must wait until async promoted reg.dispose() finishes");
       assert.equal(regBDisposed, false);
       releaseDisposeB?.();
-      await Promise.all([pA, pB]);
-      assert.equal(dBResolved, true);
+      await pA;
       assert.equal(regBDisposed, true);
-      // Shared WeakMap must exist on global mesh state for cross-bundle interoperability
-      const meshState = globalThis[Symbol.for("opencode.mesh.v2")];
-      assert.ok(meshState?.rpcStandbyPromotions instanceof WeakMap);
+      // Host slots live on the shared wire-v1 state for cross-bundle interoperability
+      const meshState = globalThis[Symbol.for("opencode.mesh.v1")];
+      assert.ok(meshState?.rpcHostsByDir instanceof Map);
+      assert.equal(meshState.rpcHostsByDir.size, 0);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

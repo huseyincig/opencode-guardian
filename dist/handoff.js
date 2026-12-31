@@ -3,71 +3,19 @@
  * Enables decoupled, autonomous collaboration between OpenCode Guardian and Smart Questions.
  */
 import { createHash } from "node:crypto";
-import { registerMeshPeer } from "./bridge.js";
-export const OPENCODE_HANDOFF_HEADER = "[OPENCODE_HANDOFF:v1]";
-export const COORDINATION_SYMBOL = Symbol.for("opencode.coordination.v1");
+import { COORDINATION_SYMBOL, formatMeshHandoff, parseMeshHandoff, registerMeshPeer, } from "./bridge.js";
+export { COORDINATION_SYMBOL, OPENCODE_HANDOFF_HEADER } from "./bridge.js";
 /**
  * Format an OpenCode handoff descriptor to the versioned text protocol block.
  */
 export function formatOpenCodeHandoff(handoff) {
-    return [
-        OPENCODE_HANDOFF_HEADER,
-        "source=guardian",
-        `action=${handoff.action}`,
-        `kind=${handoff.kind}`,
-        `auto_select=${handoff.autoSelect}`,
-        `handoff_id=${handoff.handoffId}`,
-    ].join("\n");
+    return formatMeshHandoff({ ...handoff, source: "guardian" });
 }
 /**
  * Parse an OpenCode handoff block from remediation or message text.
  */
 export function parseOpenCodeHandoff(text) {
-    const match = /\[OPENCODE_HANDOFF:v1\]\s*([\s\S]*?)(?:\n\n|\r\n\r\n|$)/.exec(text);
-    if (!match || !match[1])
-        return null;
-    const lines = match[1].split(/\r?\n/);
-    const map = new Map();
-    for (const line of lines) {
-        const eq = line.indexOf("=");
-        if (eq > 0) {
-            map.set(line.slice(0, eq).trim().toLowerCase(), line.slice(eq + 1).trim());
-        }
-    }
-    const source = map.get("source");
-    const action = map.get("action");
-    const kind = map.get("kind");
-    const autoSelect = map.get("auto_select");
-    const handoffId = map.get("handoff_id");
-    const normalizedSource = source?.toLowerCase();
-    const ALLOWED_SOURCES = new Set([
-        "guardian",
-        "opencode-guardian",
-        "opencode-hi",
-        "opencode-smart-questions",
-        "opencode-trim",
-        "opencode-lazy-skill-engine",
-    ]);
-    if (!normalizedSource ||
-        !ALLOWED_SOURCES.has(normalizedSource) ||
-        action !== "question_required" ||
-        !handoffId) {
-        return null;
-    }
-    if (kind !== "clarification" && kind !== "choice" && kind !== "approval") {
-        return null;
-    }
-    if (autoSelect !== "allowed" && autoSelect !== "forbidden") {
-        return null;
-    }
-    return {
-        version: "v1",
-        source: normalizedSource,
-        action: "question_required",
-        kind,
-        autoSelect,
-        handoffId,
-    };
+    return parseMeshHandoff(text);
 }
 /**
  * Analyze blocking rule results and produce an appropriate question handoff if user input/choice is required.

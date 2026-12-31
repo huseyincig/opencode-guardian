@@ -1402,6 +1402,9 @@ export const noGhostDepsRule = {
                             NODE_BUILTINS.has(pkg)) {
                             continue;
                         }
+                        // Type-only imports are erased at build time, so they add no runtime dependency.
+                        if (imported.typeOnly && !isHallucinatedOrSuspiciousPackage(pkg))
+                            continue;
                         if (declared.has(pkg)) {
                             if (productionFile && !imported.typeOnly && production && !production.has(pkg)) {
                                 addFinding("Node", pkg, importPath, source, "package.json", context.ruleConfig.productionOnly === true, `Runtime import "${importPath}" in ${targetFile} uses "${pkg}" declared only in devDependencies; verify bundling or declare it as a production dependency.`);

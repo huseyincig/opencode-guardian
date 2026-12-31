@@ -8,7 +8,7 @@ try {
 }
 const implementation = hostRuntime
   ? await import("./tui-runtime.js")
-  : await import("./tui-standalone.js");
+  : await import("./tui-fallback.js");
 export default implementation.default;
 export const setup = implementation.default.setup;
 export const registerGuardianV2Commands = implementation.registerGuardianV2Commands;

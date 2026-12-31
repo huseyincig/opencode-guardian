@@ -11,6 +11,11 @@ export declare const SENSITIVE_KEY_REGEX: RegExp;
  */
 export declare function isSensitiveKey(key: string, customKeys?: (string | RegExp)[], safeKeyNames?: string[]): boolean;
 /**
+ * Distinguishes pure lowercase/TitleCase multi-hyphen prose/slug chains with zero digits
+ * (e.g. `sk-task-tracking-list-abcdef`) from real high-entropy OpenAI API keys.
+ */
+export declare function isBenignKebabWordChain(candidate: string): boolean;
+/**
  * Known autonomous credential format patterns (can match value even without key name).
  */
 export declare const KNOWN_CREDENTIAL_PATTERNS: {

@@ -12,10 +12,10 @@ export declare function isExplicitTemplateValue(secretValue: string, capturedPas
  * Never exempt token-shaped strings or remote service credentials by filename. */
 export declare function isDocumentedLocalPasswordSample(filePath: string | undefined, value: string, password: string | undefined): boolean;
 /**
- * Obvious synthetic placeholder credentials inside explicit unit/integration test files:
+ * Obvious synthetic placeholder credentials inside explicit unit/integration test files or Markdown docs:
  * either (a) an explicit synthetic word (SECRET/FAKE/DUMMY/MOCK/...) plus sequential/repeated filler,
  * OR (b) an obviously degenerate zero-entropy filler payload (e.g., `"A".repeat(40)`, `1234567890...`).
- * Never exempts realistic/high-entropy keys, traversal paths (`..`), or any non-test file.
+ * Never exempts realistic/high-entropy keys, traversal paths (`..`), or other files.
  */
 export declare function isSyntheticTestFixtureToken(filePath: string | undefined, value: string): boolean;
 export interface DetectedSecret {

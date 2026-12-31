@@ -92,7 +92,8 @@ describe("V2 TUI Slots, Sidebar & Packaging", () => {
     assert.doesNotMatch(runtime, /_jsx\(|_jsxs\(/);
     assert.match(standalone, /@opentui\/solid/);
     assert.match(loader, /tui-runtime\.js/);
-    assert.match(loader, /tui-standalone\.js/);
+    assert.match(loader, /tui-fallback\.js/);
+    assert.match(fs.readFileSync(path.join(root, "dist/tui-fallback.js"), "utf8"), /tui-standalone\.js/);
     assert.equal(TuiPlugin.tui, undefined);
     assert.equal(typeof TuiPlugin.setup, "function");
   });

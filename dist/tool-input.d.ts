@@ -11,10 +11,13 @@ export declare const KNOWN_READ_ONLY_TOOLS: Set<string>;
 export declare function isKnownReadOnlyTool(toolName: string): boolean;
 /**
  * Extracts the provider-agnostic action name from built-in, dotted/colon/slash-namespaced,
- * or MCP-prefixed tool identifiers (e.g. `mcp__<provider>__<action>`, `mcp.<provider>.<action>`).
- * Never hardcodes or depends on any third-party MCP provider name.
+ * or MCP tool identifiers (e.g. `mcp__<provider>__<action>`, `mcp.<provider>.<action>`,
+ * `<provider>_<action>`). Never hardcodes or depends on any third-party MCP provider name.
+ * Pass the tool input so short suffixes (`exec`, `write`, ...) can be classified by shape.
  */
-export declare function extractToolAction(tool: string): string;
+export declare function extractToolAction(tool: string, input?: unknown): string;
+/** Name-only gate: every action the tool may turn out to be once its input is inspected. */
+export declare function extractPotentialToolAction(tool: string): string;
 /** Render process argv as literal words, never as additional shell source. */
 export declare function quoteProcessArgument(value: string): string;
 export interface FilePatch {

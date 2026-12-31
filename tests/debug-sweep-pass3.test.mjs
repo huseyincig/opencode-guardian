@@ -63,7 +63,7 @@ function createAsyncEventStream() {
 }
 
 describe("Debug Sweep Pass-3 — P0/P1/P2 Closure", () => {
-  test("R-P3-1: registerMeshStateRpc awaits in-flight standby promotion before resolving standby dispose", async (t) => {
+  test("R-P3-1: a standby disposed during in-flight promotion has its promoted registration disposed", async (t) => {
     resetMeshStateForTests();
     t.after(() => resetMeshStateForTests());
 
@@ -91,16 +91,13 @@ describe("Debug Sweep Pass-3 — P0/P1/P2 Closure", () => {
 
     const pA = dA();
     await new Promise((r) => setTimeout(r, 10));
-    let dBResolved = false;
-    const pB = dB().then(() => {
-      dBResolved = true;
-    });
-    await new Promise((r) => setTimeout(r, 10));
-    assert.equal(dBResolved, false, "dB() must await in-flight promotion before resolving");
+    // hi-mesh v1: the standby disposer does not wait; the in-flight promotion (owned by dA) cleans up.
+    await dB();
+    assert.equal(regBDisposed, false);
     releaseRegB?.();
-    await Promise.all([pA, pB]);
-    assert.equal(dBResolved, true);
+    await pA;
     assert.equal(regBDisposed, true, "disposed standby must cleanly dispose its newly promoted registration");
+    assert.equal(globalThis[Symbol.for("opencode.mesh.v1")].rpcHostsByDir.size, 0);
   });
 
   test("R-P3-2 & R-P3-3: no zombie preInspectionLeases and prompt aborts concurrent experimental.idle started during session.get", async (t) => {

@@ -2,7 +2,7 @@ import { isDestructiveCommand, isOpaqueShellExecution, isSimpleFileRemoval } fro
 import { assessCommandPreflight } from "./secrets/preflight.js";
 import { hasDynamicCommandName, literalWindowsShellScripts, splitShellStages, stripShellWrappersAndPath } from "./shell-risk.js";
 import { extractAddedLines, extractFilePathFromPatch, findSecretInCode } from "./rules/no-secrets.js";
-import { extractStructuredEditInspection, extractToolAction, KNOWN_SHELL_TOOLS, quoteProcessArgument, splitFilePatches } from "./tool-input.js";
+import { extractPotentialToolAction, extractStructuredEditInspection, extractToolAction, KNOWN_SHELL_TOOLS, quoteProcessArgument, splitFilePatches } from "./tool-input.js";
 export { extractToolAction } from "./tool-input.js";
 import { findTruncationPlaceholder } from "./edit-integrity.js";
 import type { PreflightMode } from "./types.js";
@@ -32,31 +32,53 @@ const FILE_MUTATION_TOOLS = new Set([
   "replace_file_content", "edit_file", "edit", "patch", "apply_patch",
   "str_replace_editor", "multiedit", "file_editor",
   "file_mutate", "file_write", "file_edit",
+  "replace_file", "patch_file", "multi_edit", "delete_file",
 ]);
+
+/** Without input the answer is deliberately inclusive: hosts gate on the name before inspecting. */
+function classifyToolAction(tool: string, input: unknown): string {
+  return input === undefined ? extractPotentialToolAction(tool) : extractToolAction(tool, input);
+}
 
 export function isShellExecutionTool(
   tool: string,
-  additionalTools: readonly string[] = []
+  additionalTools: readonly string[] = [],
+  input?: unknown
 ): boolean {
   const normalized = tool.toLowerCase().trim();
   // MCP tool IDs use provider-agnostic double-underscore or dotted separators,
   // e.g. mcp__<provider>__shell_exec. Never treat an arbitrary file_* MCP
   // action as a shell, but recognize a known shell action by its suffix.
-  const last = extractToolAction(normalized);
+  const last = classifyToolAction(normalized, input);
   return SHELL_TOOLS.has(last) || additionalTools.some((entry) => {
     const candidate = entry.trim().toLowerCase();
     return candidate === normalized || candidate === last;
   });
 }
 
-export function isFileMutationTool(tool: string): boolean {
-  const last = extractToolAction(tool);
+export function isFileMutationTool(tool: string, input?: unknown): boolean {
+  const last = classifyToolAction(tool, input);
   return FILE_MUTATION_TOOLS.has(last);
 }
 
 /** A process launcher requires inspection of both the executable and argv. */
-export function isProcessStartTool(tool: string): boolean {
-  return extractToolAction(tool) === "process_start";
+export function isProcessStartTool(tool: string, input?: unknown): boolean {
+  return classifyToolAction(tool, input) === "process_start";
+}
+
+/** Some shell providers take argv beside the command; both halves decide what runs. */
+function evaluateShellArgvPreflight(
+  command: string,
+  argv: string[],
+  mode: PreflightMode
+): PreflightFinding | undefined {
+  const combined = [command, ...argv.map(quoteProcessArgument)].join(" ");
+  if (!/^[^\s;&|<>$`()'"]+$/.test(command)) return evaluatePreflight("bash", { command: combined }, [], mode);
+  const finding = evaluateProcessStartPreflight({ executable: command, args: argv }, mode);
+  if (finding) return finding;
+  if (mode === "strict" && isLazyCommitMessage(combined)) return "lazy-commit-message";
+  if (isHallucinatedOrMalformedPackageInstall(combined)) return "hallucinated-or-malformed-package";
+  return undefined;
 }
 
 function unwrapProcessStartLauncher(
@@ -437,7 +459,7 @@ export function evaluateFileMutationPreflight(
   mode: PreflightMode = "strict",
   secretOptions?: SanitizerOptions
 ): PreflightFinding | undefined {
-  if (!isFileMutationTool(tool)) return undefined;
+  if (!isFileMutationTool(tool, input)) return undefined;
   if (!input || typeof input !== "object" || Array.isArray(input)) return "uninspectable-file-input";
   const args = input as Record<string, unknown>;
   const patchRaw = args.patchText ?? args.patch;
@@ -522,7 +544,9 @@ export function evaluateFileMutationPreflight(
     }
   }
 
-  const action = typeof args.action === "string" ? args.action.toLowerCase() : "";
+  const action = extractToolAction(tool, input) === "delete_file"
+    ? "delete"
+    : typeof args.action === "string" ? args.action.toLowerCase() : "";
   if (action === "delete" || action === "remove") {
     if (mode === "strict") {
       return "destructive-command";
@@ -764,10 +788,10 @@ export function evaluatePreflight(
   mode: PreflightMode = "strict",
   secretOptions?: SanitizerOptions
 ): PreflightFinding | undefined {
-  if (isProcessStartTool(tool)) {
+  if (isProcessStartTool(tool, input)) {
     return evaluateProcessStartPreflight(input, mode);
   }
-  if (isShellExecutionTool(tool, additionalTools)) {
+  if (isShellExecutionTool(tool, additionalTools, input)) {
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       return "uninspectable-shell-input";
     }
@@ -775,12 +799,30 @@ export function evaluatePreflight(
     const fields = ["command", "cmd", "script"].filter((key) =>
       Object.hasOwn(args, key)
     );
-    if (fields.length === 0) return "uninspectable-shell-input";
+    if (fields.length === 0) {
+      // A suffix-matched launcher such as `<server>_exec` may name an executable instead.
+      return typeof args.executable === "string" && !SHELL_TOOLS.has(tool.toLowerCase().trim())
+        ? evaluateProcessStartPreflight(args, mode)
+        : "uninspectable-shell-input";
+    }
     const values = fields.map((key) => args[key]);
     if (values.some((value) => typeof value !== "string" || !value.trim())) {
       return "uninspectable-shell-input";
     }
     const commands = values as string[];
+
+    if (args.args !== undefined) {
+      const argv = args.args;
+      if (!Array.isArray(argv) || !argv.every((arg) => typeof arg === "string")) {
+        return "uninspectable-shell-input";
+      }
+      if (argv.length > 0) {
+        for (const command of commands) {
+          const finding = evaluateShellArgvPreflight(command.trim(), argv as string[], mode);
+          if (finding) return finding;
+        }
+      }
+    }
 
     if (
       mode === "strict" &&
@@ -808,7 +850,7 @@ export function evaluatePreflight(
     return undefined;
   }
 
-  if (isFileMutationTool(tool)) {
+  if (isFileMutationTool(tool, input)) {
     return evaluateFileMutationPreflight(tool, input, mode, secretOptions);
   }
 

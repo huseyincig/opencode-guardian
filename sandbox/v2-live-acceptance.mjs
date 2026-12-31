@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import OpencodeGuardian, {
   GUARDIAN_INTERVENTION_CLEAR_RPC_METHOD,
   GUARDIAN_INTERVENTION_RPC_METHOD,
@@ -11,7 +12,7 @@ import OpencodeGuardian, {
 import TuiPlugin from "../dist/tui.js";
 
 console.log("================================================================================");
-console.log("     OPENCODE-GUARDIAN — LIVE V2.4.1 + BUN HOST ACCEPTANCE TEST SUITE");
+console.log("     OPENCODE-GUARDIAN — LIVE OPENCODE V2 + BUN HOST ACCEPTANCE TEST SUITE");
 console.log("================================================================================");
 
 const repoDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
@@ -30,12 +31,26 @@ const cleanupTmp = () => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 };
 
+const findBinary = (name, fallbacks) =>
+  [...(process.env.PATH ?? "").split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, name)), ...fallbacks]
+    .find((candidate) => fs.existsSync(candidate));
+
 try {
-  // 1. Packed Tarball Verification in Node & Bun 1.4.4
-  console.log("\n[1] Packed Tarball Verification (Node + Bun 1.4.4)...");
+  // 1. Packed Tarball Verification in Node & Bun
+  console.log("\n[1] Packed Tarball Verification (Node + Bun)...");
   const packDir = path.join(tmpRoot, "pack");
   fs.mkdirSync(packDir, { recursive: true });
-  const packRes = spawnSync("npm", ["pack", "--pack-destination", packDir], {
+  // `prepack` would delete and rebuild the repo's dist/; pack the built output as-is instead,
+  // after checking that no source file is newer than what it compiled to.
+  const staleSources = fs.readdirSync(path.join(repoDir, "src"), { recursive: true })
+    .filter((rel) => rel.endsWith(".ts") && !rel.endsWith(".d.ts"))
+    .filter((rel) => {
+      const built = path.join(repoDir, "dist", rel.replace(/\.tsx?$/, ".js"));
+      return fs.existsSync(built) &&
+        fs.statSync(path.join(repoDir, "src", rel)).mtimeMs > fs.statSync(built).mtimeMs;
+    });
+  assert.deepEqual(staleSources, [], "dist/ is older than src/; run `npm run build` first");
+  const packRes = spawnSync("npm", ["pack", "--ignore-scripts", "--pack-destination", packDir], {
     cwd: repoDir,
     encoding: "utf8",
   });
@@ -51,6 +66,13 @@ try {
   const pkgRoot = path.join(installDir, "package");
   fs.symlinkSync(path.join(repoDir, "node_modules"), path.join(pkgRoot, "node_modules"), "dir");
 
+  for (const file of ["plugin.toml", "init.js", "views.js", "format.js", "locales/en.json", "locales/tr.json"]) {
+    assert.ok(fs.existsSync(path.join(pkgRoot, "gui-experimental", file)), `Packed tarball is missing gui-experimental/${file}`);
+  }
+  const packedManifest = JSON.parse(fs.readFileSync(path.join(pkgRoot, "package.json"), "utf8"));
+  assert.equal(packedManifest.exports["./gui-experimental"], "./gui-experimental/plugin.toml");
+  console.log("    ✓ Packed Desktop GUI plugin files and './gui-experimental' export verified");
+
   const importProbe = `
     import server, { OpencodeGuardian } from "${pkgRoot}/dist/index.js";
     import tui from "${pkgRoot}/dist/tui.js";
@@ -64,6 +86,10 @@ try {
       throw new Error("Missing V2 exports");
     }
     if (server !== OpencodeGuardian) throw new Error("Default export mismatch");
+    const bridge = await import("${pkgRoot}/dist/bridge.js");
+    if (bridge.MESH_VERSION !== 1) throw new Error("MESH_VERSION must be 1");
+    if (bridge.BRIDGE_REVISION !== "1.0.0") throw new Error("BRIDGE_REVISION must be 1.0.0");
+    if (bridge.MESH_SYMBOL !== Symbol.for("opencode.mesh.v1")) throw new Error("MESH_SYMBOL mismatch");
     console.log("EXPORTS_OK");
   `;
   fs.writeFileSync(path.join(pkgRoot, "probe-imports.mjs"), importProbe);
@@ -74,20 +100,20 @@ try {
   });
   assert.equal(nodeImport.status, 0, `Node packed import failed: ${nodeImport.stderr}`);
   assert.match(nodeImport.stdout, /EXPORTS_OK/);
-  console.log(`    ✓ Node (${process.version}) packed '.', './tui', './rpc' imports verified`);
+  console.log(`    ✓ Node (${process.version}) packed '.', './tui', './rpc' & dist/bridge.js imports verified`);
 
-  const bunBin = "/root/.bun/bin/bun";
-  assert.equal(fs.existsSync(bunBin), true, `Bun binary not found at ${bunBin}`);
+  const bunBin = findBinary("bun", [path.join(os.homedir(), ".bun/bin/bun"), "/usr/local/bin/bun"]);
+  assert.ok(bunBin, "Bun binary not found on PATH or in standard locations");
   const bunImport = spawnSync(bunBin, [path.join(pkgRoot, "probe-imports.mjs")], {
     cwd: pkgRoot,
     encoding: "utf8",
   });
   assert.equal(bunImport.status, 0, `Bun packed import failed: ${bunImport.stderr}`);
   assert.match(bunImport.stdout, /EXPORTS_OK/);
-  console.log("    ✓ Bun (1.4.4) packed '.', './tui', './rpc' imports & dist/tui.js fallback verified (no ResolveMessage crash)");
+  console.log("    ✓ Bun packed '.', './tui', './rpc' & dist/bridge.js imports verified");
 
-  // 2. Full V2.4.1 Server Hook Set, Preflight, Redaction, Post-Turn Remediation, RPC & Telemetry
-  console.log("\n[2] V2 Server setup(ctx) Full v2.4.1 Hook Set & Lifecycle...");
+  // 2. Full V2 Server Hook Set, Preflight, Redaction, Post-Turn Remediation, RPC & Telemetry
+  console.log("\n[2] V2 Server setup(ctx) Full Hook Set & Lifecycle...");
   const projectDir = path.join(tmpRoot, "project-v2");
   fs.mkdirSync(projectDir, { recursive: true });
   fs.writeFileSync(path.join(projectDir, "opencode-guardian.json"), JSON.stringify({
@@ -186,6 +212,7 @@ try {
     "session.compaction",
     "session.generate",
     "session.title",
+    "session.experimental.idle",
     "tool.execute.before",
     "tool.execute.after",
     "shell.create.before",
@@ -195,7 +222,7 @@ try {
   }
   assert.equal(typeof rpcHandlers[GUARDIAN_INTERVENTION_RPC_METHOD], "function");
   assert.equal(typeof rpcHandlers[GUARDIAN_INTERVENTION_CLEAR_RPC_METHOD], "function");
-  console.log("    ✓ All 10 V2.4.1 hooks & RPC methods registered");
+  console.log(`    ✓ ${registeredHooks.size} V2 hooks & RPC methods registered: ${[...registeredHooks.keys()].join(", ")}`);
 
   // Preflight blocking (tool.execute.before + shell.create.before)
   await assert.rejects(
@@ -309,24 +336,57 @@ try {
   assert.equal(disabledSlotCalled, false);
   console.log("    ✓ V2 TUI additive slots, 7 commands + /guardian, and enabled: false verified");
 
-  // 4. Real OpenCode v2.4.1 CLI Host Acceptance
-  const ocBin = ["/usr/bin/opencode", "/usr/local/bin/opencode"].find((p) => fs.existsSync(p));
-  console.log(`\n[4] Real OpenCode v2.4.1 CLI Host Acceptance (${ocBin ?? "/usr/bin/opencode"})...`);
-  assert.ok(ocBin, "OpenCode binary not found at /usr/bin/opencode or /usr/local/bin/opencode");
+  // 4. Real OpenCode V2 CLI Host Acceptance
+  const ocBin = findBinary("opencode", ["/usr/bin/opencode", "/usr/local/bin/opencode"]);
+  console.log(`\n[4] Real OpenCode V2 CLI Host Acceptance (${ocBin ?? "not found"})...`);
+  assert.ok(ocBin, "OpenCode binary not found on PATH or in standard locations");
   const ocWorkspace = path.join(tmpRoot, "oc-workspace");
   fs.mkdirSync(ocWorkspace, { recursive: true });
   fs.writeFileSync(
     path.join(ocWorkspace, "opencode.json"),
-    JSON.stringify({ plugin: [repoDir] }, null, 2)
+    JSON.stringify({ plugins: [pathToFileURL(pkgRoot).href] }, null, 2)
   );
-  const ocVer = spawnSync(ocBin, ["--version"], { cwd: ocWorkspace, encoding: "utf8" });
-  assert.equal(ocVer.status, 0, `opencode --version failed: ${ocVer.stderr}`);
+  // Keep the real CLI away from the user's global config, data and cache.
+  const ocHome = path.join(tmpRoot, "oc-home");
+  const ocEnv = {
+    ...process.env,
+    HOME: ocHome,
+    XDG_CONFIG_HOME: path.join(ocHome, "config"),
+    XDG_DATA_HOME: path.join(ocHome, "data"),
+    XDG_STATE_HOME: path.join(ocHome, "state"),
+    XDG_CACHE_HOME: path.join(ocHome, "cache"),
+  };
+  fs.mkdirSync(ocHome, { recursive: true });
+  const runOpencode = (args) =>
+    spawnSync(ocBin, args, { cwd: ocWorkspace, env: ocEnv, encoding: "utf8", timeout: 120_000 });
+
+  const ocVer = runOpencode(["--version"]);
+  assert.equal(ocVer.status, 0, `opencode --version failed: ${ocVer.error ?? ocVer.stderr}`);
   const ocVersionText = ocVer.stdout.trim();
-  assert.match(ocVersionText, /2\.(?:3|4)\./, `Expected OpenCode v2.3.x or v2.4.x, got: ${ocVersionText}`);
-  console.log(`    ✓ Real OpenCode CLI (${ocVersionText}) verified in isolated workspace with plugin config`);
+  const [, major, minor] = ocVersionText.match(/(\d+)\.(\d+)\.\d+/) ?? [];
+  assert.ok(Number(major) === 2 && Number(minor) >= 3, `Expected OpenCode V2 >=2.3.0, got: ${ocVersionText}`);
+
+  // --standalone uses a private ephemeral server, so a running background service cannot collide.
+  // Server-side plugin loading is only observable in the private server's stderr log.
+  const ocList = runOpencode(["plugin", "list", "--standalone", "--print-logs", "--log-level", "info"]);
+  assert.equal(ocList.status, 0, `opencode plugin list --standalone failed: ${ocList.error ?? ocList.stderr}`);
+  const logLines = ocList.stderr.split("\n");
+  // The host may report either the temp path or its realpath, raw or as a file URL.
+  const entrypoints = [pkgRoot, fs.realpathSync(pkgRoot)].flatMap((root) => {
+    const entry = path.join(root, "dist", "index.js");
+    return [entry, pathToFileURL(entry).href];
+  });
+  const loadLines = logLines.filter((line) =>
+    line.includes('msg="loading plugin"') && entrypoints.some((entry) => line.includes(entry)));
+  assert.ok(loadLines.length > 0, `No load log for the packed dist/index.js:\n${ocList.stderr}`);
+  const failures = logLines.filter((line) =>
+    /\blevel=(?:ERROR|FATAL)\b/.test(line) || /failed to (?:load|add|resolve|install|activate) (?:\S+ )?plugin/i.test(line));
+  assert.deepEqual(failures, [], `OpenCode reported errors while loading plugins:\n${failures.join("\n")}`);
+  console.log(`    ✓ Real OpenCode CLI (${ocVersionText}) loaded the packed dist/index.js with no errors`);
+  console.log(`      ${loadLines[0].trim()}`);
 
   console.log("\n================================================================================");
-  console.log("  OPENCODE V2.4.1 + BUN 1.4.4 LIVE ACCEPTANCE TESTS PASSED SUCCESSFULLY!");
+  console.log("  OPENCODE V2 + BUN LIVE ACCEPTANCE TESTS PASSED SUCCESSFULLY!");
   console.log("================================================================================");
 } finally {
   cleanupTmp();

@@ -781,6 +781,7 @@ describe("OpenCode v2.3.x Compatibility", () => {
                     tool: "shell",
                     status: "completed",
                     input: { command: "npm test" },
+                    exitCode: 0,
                   },
                 ],
               },
@@ -3286,7 +3287,7 @@ describe("Deep Runtime & Config Merge Regressions", () => {
       {
         info: { id: "m1", role: "user" },
         parts: [{ type: "text", text: "hello" }],
-        "opencode-mesh": { v: 2, owner: "opencode-guardian", kind: "remediation", token: uuidToken },
+        "opencode-mesh": { v: 1, owner: "opencode-guardian", kind: "remediation", token: uuidToken },
       },
     ]);
     assert.equal(msgs[0]["opencode-mesh"].token, uuidToken);
@@ -4626,7 +4627,7 @@ describe("Deep Runtime & Config Merge Regressions", () => {
     t.after(async () => { await cleanup?.(); });
     assert.equal(typeof contextHook, "function");
 
-    // Foreign & unverified sessions must NOT be modified by project-local Guardian instance
+    // Proven-foreign sessions are left alone; unknown scope keeps the startup sanitizer
     const secret = "sk-proj-" + "m".repeat(36);
     const foreignEvent = { sessionID: "ses-foreign", messages: [{ role: "user", content: secret }], system: [] };
     await contextHook(foreignEvent);
@@ -4634,7 +4635,7 @@ describe("Deep Runtime & Config Merge Regressions", () => {
 
     const unverifiedEvent = { sessionID: "ses-unverified", messages: [{ role: "user", content: secret }], system: [] };
     await contextHook(unverifiedEvent);
-    assert.equal(unverifiedEvent.messages[0].content, secret, "project-local Guardian must not mutate unverified session.context");
+    assert.equal(JSON.stringify(unverifiedEvent.messages).includes(secret), false, "unknown scope must fail closed and redact");
 
     // finalizeSubagentHandoff: late rejection after deadline must not trigger unhandledRejection
     let unhandled = 0;

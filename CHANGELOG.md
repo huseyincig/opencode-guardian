@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.20.0 — 2026-12-31
+
+Runtime baseline: pure OpenCode V2 (`@opencode/plugin >=2.3.0` peer, development dependency `^2.7.0`), verified on OpenCode `v2.7.0`, Node.js `26.15.1` and Bun `1.5.0`.
+
+### Added
+- **Native OpenCode Desktop (Rune) right-panel sidebar (`./gui-experimental`):** fourth package export (`gui-experimental/plugin.toml`, contract `1.23`, `capabilities = ["server-rpc"]`) alongside `.`, `./tui` and `./rpc`. The terminal TUI (`src/tui.tsx`) is unchanged.
+  - `guardian` right panel, `session.header` toggle button and EN + TR locales.
+  - Header **Update** button with a confirmation dialog, backed by `src/plugin-update.ts` and the `update` RPC (CLI child-environment allowlist, fixed `plugin update` invocation, pinned-spec protection).
+  - Rule policy badges (`Block` / `Warn` / `Off`, TR `Engelle` / `Uyar` / `Kapalı`), danger highlight only for actual hits, one-line tooltips on all 13 rules, policy distribution bar, `All / Custom / Hits` filters and inline **Edit / Save / Cancel / Defaults** rule editing.
+  - **Controls** card with a global-scope notice, **Secret redaction** switch and **Preflight** (`Disabled / Critical / Strict`) presets (both confirm before disabling), **Remediation budget** (`0 / 1 / 2`), **Telemetry** (`Violations / All / Off`) and restore defaults.
+  - Remediation outcome bar, connected `hi-mesh v1` peer badges and grouped **Recent activity** (consecutive `runtime-started` entries collapsed, `All / Violations` filter, up to 12 entries).
+- **`snapshot`, `update` and `configure` RPC methods** on `opencode-guardian.intervention`.
+- **Live `configure` (`src/config-writer.ts`):** atomic `0600` writes to the global `opencode-guardian.json`; refuses symlinked targets, prototype-named rule IDs and `.opencode` paths (checked before and after `mkdir`), refuses `.opencode/plugins` and `.opencode/node_modules` project-local installs, refreshes live runtimes and reports `overridden[]` and `restartRequired`.
+
+### Changed
+- **Canonical vendored `hi-mesh` wire major 1 / `1.0.0`:** 17 SHA-256-pinned files under `vendor/hi-mesh/`, pinned by `mesh-manifest.json` (itself digest-checked). `npm run verify:mesh` runs in `verify`, `prepack` and CI; `.gitattributes` disables line-ending conversion (`vendor/hi-mesh/** -text`). `src/bridge.ts` re-exports the canonical public API and keeps Guardian-local `resolveMeshAgentProfile` (most restrictive wins, 2000 ms deadline), `renewSessionLease` and `forgetMeshOwnerSession`.
+- **Scope hardening:** a standalone global `opencode-guardian.json` no longer widens a project-local install into a global install. Global install scope is determined by global plugin directories and the global `opencode.json(c)` (the legacy `opencode-guard.json` marker is still honored).
+- **Dependencies:** `@opencode/plugin@^2.7.0`, `@opentui/core@^0.9.19`, `@opentui/solid@^0.9.19`; `scripts/check-dev-audit.mjs` allowlists are now empty.
+
+### Fixed
+- **Secret detection and redaction precision ([issue #5](https://github.com/huseyincig/opencode-guardian/issues/5)):** removed false positives on benign config keys (`NON_SECRET_KEY_SUFFIX_REGEX`), kebab word chains, inline colon prose, structural literals, bracket index access such as `const password = next[1];` and synthetic Markdown placeholders (with a remaining-entropy cap); tightened the OpenAI left boundary and `..` path-traversal rejection (`tests/issue5-secrets-precision.test.mjs`).
+- **OpenCode `v2.7.0` runtime, Code Mode, MCP and discipline accuracy** (`tests/v270-runtime-and-mcp.test.mjs` and related suites):
+  - Native `persistent: true` shell tracking with `jobID` / `shellID` precedence.
+  - No fabricated `exitCode: 0` on truncated Code Mode results.
+  - Fail-closed `execute.after` and unknown-scope handling; at the 512-lease limit, blocked subagent output is withheld.
+  - Full `<server>_<tool>` MCP name coverage and shell `args[]` inspection.
+  - TUI ESM temporal-dead-zone fix (`dist/tui-fallback.js`).
+  - Precision fixes for Turkish evasion/shortcut phrases, sincere English apologies and `import type` / `@types/*` ghost-dependency findings.
+
+### Verification
+- `npm run verify`: mesh vendor (17 files), strict and GUI typechecks, lint (0 warnings / 0 errors on 82 files), **1027 / 1027** tests across 91 suites (0 failed or skipped) and documentation checks passed.
+- Sandbox: smoke test passed, **21 / 21** comprehensive scenarios, and the accuracy suite (133 Part A scenarios; recall 100.00%, TP 68 / FN 0; false-positive rate 0.00%, TN 73 / FP 0; byte integrity 25/25; secret redaction 96/96; 0 spurious loops; lifecycle 20/20). These are synthetic results, not real-world accuracy estimates.
+- Live: packed `.tgz` acceptance including `./gui-experimental`, Node `26.15.1`, Bun `1.5.0` and an OpenCode `v2.7.0` server load passed. Desktop visual checks passed on Ubuntu 26.04.1 LTS (EN) and Windows 11 Pro (TR); macOS 15.7.9 was blocked by missing Screen Recording and Accessibility permissions.
+- `0` vulnerabilities in both the production and full development dependency audits.
+
 ## 0.19.0 — 2026-11-30
 
 ### Removed

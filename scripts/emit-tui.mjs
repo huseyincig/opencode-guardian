@@ -51,6 +51,14 @@ if (!standalone.includes('@opentui/solid')) {
 
 writeFileSync(path.join(dist, "tui-runtime.js"), runtime + "\n");
 writeFileSync(path.join(dist, "tui-standalone.js"), standalone + "\n");
+// @opentui/core uses top-level await, so tui-standalone.js evaluates asynchronously. When a caller
+// also imports it statically, Node can settle a direct dynamic import before it has finished (TDZ on
+// `default`). A static re-export makes the dynamic import wait for that evaluation.
+writeFileSync(path.join(dist, "tui-fallback.js"), [
+  'export * from "./tui-standalone.js";',
+  'export { default } from "./tui-standalone.js";',
+  "",
+].join("\n"));
 writeFileSync(path.join(dist, "tui.js"), [
   "// Adaptive Guardian TUI entrypoint: host runtime first, standalone Node fallback.",
   "let hostRuntime = false;",
@@ -62,7 +70,7 @@ writeFileSync(path.join(dist, "tui.js"), [
   "}",
   "const implementation = hostRuntime",
   '  ? await import("./tui-runtime.js")',
-  '  : await import("./tui-standalone.js");',
+  '  : await import("./tui-fallback.js");',
   "export default implementation.default;",
   "export const setup = implementation.default.setup;",
   "export const registerGuardianV2Commands = implementation.registerGuardianV2Commands;",

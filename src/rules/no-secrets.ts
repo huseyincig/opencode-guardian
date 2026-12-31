@@ -1,6 +1,6 @@
 import type { GuardRule, RuleFinding, RuleResult, TurnInspectionContext } from "../types.js";
 import { extractLikelyShellMutation, extractStructuredEditTexts, splitFilePatches } from "../tool-input.js";
-import { KNOWN_CREDENTIAL_PATTERNS } from "../secrets/patterns.js";
+import { isBenignKebabWordChain, KNOWN_CREDENTIAL_PATTERNS } from "../secrets/patterns.js";
 import { defaultRuntimeSecrets } from "../secrets/runtime-secrets.js";
 import type { SanitizerOptions } from "../secrets/types.js";
 
@@ -95,11 +95,26 @@ function isDegenerateSyntheticPayload(rawValue: string): boolean {
   return false;
 }
 
+const SYNTHETIC_MARKER_WORDS =
+  /SECRET|DUMMY|FAKE|MOCK|EXAMPLE|PLACEHOLDER|REDACTED|SAMPLE|TEST[_-]?KEY|YOUR[_-]?API[_-]?KEY|YOUR[_-]?KEY|TEST|KEY|API|TOKEN/gi;
+const SYNTHETIC_FILLER =
+  /0123456789|1234567890|9876543210|abcdefghijklmnopqrstuvwxyz|0123456|123456|987654|abcdef|0{4,}|1{4,}|a{4,}|x{4,}|here/gi;
+
+/** A marker plus filler must explain nearly the whole token, or a real key is padded with them. */
+function hasOnlySyntheticResidue(value: string): boolean {
+  const residue = value
+    .replace(KNOWN_TOKEN_PREFIX, "")
+    .replace(SYNTHETIC_MARKER_WORDS, "")
+    .replace(SYNTHETIC_FILLER, "")
+    .replace(/[-_./]/g, "");
+  return residue.length <= 4;
+}
+
 /**
- * Obvious synthetic placeholder credentials inside explicit unit/integration test files:
+ * Obvious synthetic placeholder credentials inside explicit unit/integration test files or Markdown docs:
  * either (a) an explicit synthetic word (SECRET/FAKE/DUMMY/MOCK/...) plus sequential/repeated filler,
  * OR (b) an obviously degenerate zero-entropy filler payload (e.g., `"A".repeat(40)`, `1234567890...`).
- * Never exempts realistic/high-entropy keys, traversal paths (`..`), or any non-test file.
+ * Never exempts realistic/high-entropy keys, traversal paths (`..`), or other files.
  */
 export function isSyntheticTestFixtureToken(
   filePath: string | undefined,
@@ -110,13 +125,16 @@ export function isSyntheticTestFixtureToken(
   // Reject path traversal (`tests/../src/prod.ts`) so non-test targets can never spoof a test path.
   if (norm.split("/").some((seg) => seg === "..")) return false;
   const isTestFile = /(?:^|\/)(?:tests?|__tests__)\/|(?:\.(?:test|spec)\.[cm]?[jt]sx?)$/i.test(norm);
-  if (!isTestFile) return false;
+  const isMarkdown = /\.mdx?$/i.test(norm);
+  if (!isTestFile && !isMarkdown) return false;
   if (isDegenerateSyntheticPayload(value)) return true;
   const hasExplicitSyntheticMarker =
-    /(?:SECRET|DUMMY|FAKE|MOCK|EXAMPLE|PLACEHOLDER|REDACTED|SAMPLE|TEST[_-]?KEY)/i.test(value);
+    /(?:SECRET|DUMMY|FAKE|MOCK|EXAMPLE|PLACEHOLDER|REDACTED|SAMPLE|TEST[_-]?KEY)/i.test(value) ||
+    (isMarkdown && /(?:YOUR[_-]?API[_-]?KEY|YOUR[_-]?KEY|sk-test-)/i.test(value));
   const hasSequentialOrRepeatedFiller =
-    /(?:123456|012345|987654|000000|111111|aaaaaa|xxxxxx|abcdef)/i.test(value);
-  return hasExplicitSyntheticMarker && hasSequentialOrRepeatedFiller;
+    /(?:123456|012345|987654|000000|111111|aaaaaa|xxxxxx|abcdef)/i.test(value) ||
+    (isMarkdown && /here$/i.test(value));
+  return hasExplicitSyntheticMarker && hasSequentialOrRepeatedFiller && hasOnlySyntheticResidue(value);
 }
 
 export interface DetectedSecret {
@@ -138,6 +156,11 @@ export function findAllSecretsInCode(
 
   for (const pattern of SECRET_PATTERNS) {
     if (seen.has(pattern.name)) continue;
+    // Documentation never exempts connection-string passwords, only placeholder tokens.
+    const fixturePath =
+      pattern.name === "Database Connection String with Password" && /\.mdx?$/i.test(filePath ?? "")
+        ? undefined
+        : filePath;
     let remaining = code;
     let match: RegExpExecArray | null = null;
     while (remaining.length > 0) {
@@ -149,9 +172,10 @@ export function findAllSecretsInCode(
       const isSample = password !== undefined
         ? isExplicitTemplateValue(password) ||
           isDocumentedLocalPasswordSample(filePath, value, password) ||
-          isSyntheticTestFixtureToken(filePath, password)
+          isSyntheticTestFixtureToken(fixturePath, password)
         : isExplicitTemplateValue(value) ||
-          isSyntheticTestFixtureToken(filePath, value);
+          isSyntheticTestFixtureToken(fixturePath, value) ||
+          (pattern.name === "OpenAI API Key" && isBenignKebabWordChain(value));
       const isSafeValue =
         Boolean(safeValueSet?.has(value)) ||
         (password !== undefined && Boolean(safeValueSet?.has(password)));

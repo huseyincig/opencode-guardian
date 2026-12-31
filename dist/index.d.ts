@@ -60,7 +60,7 @@ export declare function finalizeSubagentHandoff(input: {
     remediationTimeoutMs?: number | undefined;
     interrupt?: (() => Promise<unknown> | void) | undefined;
 }): Promise<string | undefined>;
-export declare function hasUnfinishedBackgroundTool(messages: readonly SessionMessage[]): boolean;
+export declare function hasUnfinishedBackgroundTool(messages: readonly SessionMessage[], persistentShellIDs?: ReadonlySet<string>): boolean;
 /**
  * OpenCode V2 Plugin Definition.
  */

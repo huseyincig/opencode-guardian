@@ -1,8 +1,8 @@
 # Task Contract and OpenCode V2 Adapter Architecture
 
-Documentation for OpenCode Guardian **v0.19.0**.
+Documentation for OpenCode Guardian **v0.20.0** (verified on OpenCode `v2.7.0`).
 
-Guardian implements a pure **OpenCode V2** (`@opencode/plugin >=2.3.0`) architecture across its server entry (`.`), terminal UI entry (`./tui`), and typed intervention RPC contract (`./rpc`) using standard, non-invasive V2 plugin hooks.
+Guardian implements a pure **OpenCode V2** (`@opencode/plugin >=2.3.0`) architecture across its server entry (`.`), terminal UI entry (`./tui`), typed intervention RPC contract (`./rpc`), and Desktop GUI entry (`./gui-experimental`) using standard, non-invasive V2 plugin hooks.
 
 ---
 
@@ -12,7 +12,8 @@ Guardian implements a pure **OpenCode V2** (`@opencode/plugin >=2.3.0`) architec
 | :--- | :--- |
 | **Server Entry (`.`)** | `setup(ctx)` returning `Promise<void \| (() => void \| Promise<void>)>` |
 | **TUI Entry (`./tui`)** | `setup(ctx)` → `ctx.ui.slot({ append: "sidebar.content" })` & `ctx.ui.slot({ append: "session.composer.top" })` |
-| **Typed RPC Contract (`./rpc`)** | `Rpc.define` (`opencode-guardian/rpc`, `dist/intervention-rpc.js`, `id: "opencode-guardian.intervention"`) — `latest`, `clear`, `status`, `reset` |
+| **Typed RPC Contract (`./rpc`)** | `Rpc.define` (`opencode-guardian/rpc`, `dist/intervention-rpc.js`, `id: "opencode-guardian.intervention"`) — `latest`, `clear`, `status`, `reset`, `snapshot`, `update`, `configure` |
+| **Desktop GUI Entry (`./gui-experimental`)** | `plugin.toml` (contract `1.23`, `server-rpc`) → `guardian` right panel and `session.header` button |
 | **Capture User Prompt** | `ctx.session.hook("prompt", ...)` |
 | **Redact Model Context** | `ctx.session.hook("context", ...)` (redacts secrets and normalizes V2 `shell` and `agent-switched` context entries) |
 | **Inspect Completed Turn** | `ctx.session.hook("experimental.idle", ...)` (with `session.idle` / `session.execution.succeeded` fallback via `ctx.event.subscribe({ signal })`) and `ctx.session.context(...)` |
@@ -67,6 +68,8 @@ Research-only enforcement recognizes narrow English/Turkish phrases and checks o
 
 ## Error Handling & Resiliency
 
+- **OpenCode `v2.7.0` shells and Code Mode:** `persistent: true` shells do not suppress post-turn inspection, `jobID` takes precedence over `shellID`, and truncated Code Mode results are not assigned `exitCode: 0`.
+- **Containment:** `execute.after` and unknown-scope paths fail closed; at the 512-lease limit, blocked subagent output is withheld.
 - **Graceful Fallbacks:** Missing optional hooks in transition environments fail open without breaking the core inspection pipeline. `resolveV2AgentCapability` safely handles array, `{ data }`, and null/throwing list responses.
 - **Fail-Fast Security:** When strict preflight (`preflight.enabled: true`) is explicitly configured, setup requires valid tool/shell hook registration and rolls back any earlier hooks if a later registration fails.
 - **Configuration Integrity:** Explicit configuration files (`opencode-guardian.json`, `.opencode/opencode-guardian.json`) must be valid JSON objects. Corrupt or malformed files throw a visible `GuardianConfigError` rather than silently degrading to insecure defaults.
@@ -80,7 +83,10 @@ V2 `ctx.location.directory` identifies the plugin instance; it is not guaranteed
 
 When an event subscription unexpectedly ends or fails, Guardian records an inspection error and makes up to three bounded stream attempts. Teardown aborts pending reconnects. Failure to restore the stream is logged visibly; this is not a substitute for monitoring host health.
 
-The typed `./rpc` export (`src/intervention-rpc.ts`, `id: "opencode-guardian.intervention"`) exposes `latest`, `clear`, `status`, and `reset` using `Rpc.define` (`@opencode/plugin/rpc`):
+The typed `./rpc` export (`src/intervention-rpc.ts`, `id: "opencode-guardian.intervention"`) exposes `latest`, `clear`, `status`, `reset`, `snapshot`, `update`, and `configure` using `Rpc.define` (`@opencode/plugin/rpc`):
+- `snapshot` requires `sessionID` and returns effective settings, counters, rules, up to 12 recent events, mesh state and update status.
+- `update` requires `confirm` and reports `updated`, `up_to_date`, `pinned`, `unsupported`, `in_progress` or `failed`.
+- `configure` writes a validated patch to the global `opencode-guardian.json`, refreshes live runtimes, and returns `restartRequired` and, when settings are still shadowed, `overridden[]`. It refuses project-local installs under `.opencode/plugins/` or `.opencode/node_modules/`; an install declared only in `<project>/opencode.json` is not covered by that check.
 - `sessionID` inputs enforce `maxLength: 256`.
 - `clear` with `{}` is strictly scoped to the requested project `directory` / `location.directory` (falling back to the plugin instance's `directory` and resolving uncached session directories asynchronously), preventing cross-project intervention clearing.
 - In `src/tui.tsx`, per-session generation/epoch tracking prevents in-flight 500ms RPC polls from resurrecting interventions cleared by `/guardian-reset`, clean turns, `session.moved`, or `session.deleted`.

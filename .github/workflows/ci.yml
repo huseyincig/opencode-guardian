@@ -27,13 +27,16 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci
+      - run: npm run verify:mesh
       - run: npm run typecheck
       - run: npm run typecheck:strict
+      - run: npm run typecheck:gui
       - run: npm run lint
       - run: node scripts/check-docs.mjs
       - run: npm test
       - run: node sandbox/smoke-test.mjs
       - run: node sandbox/comprehensive-test.mjs
+      - run: node sandbox/full-discipline-accuracy-suite.mjs
       # Published runtime dependencies must have no known advisories.
       - run: npm audit --omit=dev
       # The full dev audit remains visible and fails on any unexpected advisory.

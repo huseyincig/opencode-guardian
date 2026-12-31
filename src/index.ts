@@ -1,11 +1,13 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Plugin as OpenCodeV2 } from "@opencode/plugin";
-import { GuardEngine, loadConfig, resolveEffectiveConfig, type EngineExecutionResult } from "./engine.js";
+import { BUILTIN_RULES, DEFAULT_CONFIG, GuardEngine, loadConfig, resolveEffectiveConfig, type EngineExecutionResult } from "./engine.js";
+import { createGuardianUpdateManager } from "./plugin-update.js";
 import type { MessagePart, PreflightMode, SessionMessage } from "./types.js";
 import { evaluatePreflight, extractToolAction, GuardianPreflightError, isShellExecutionTool, isFileMutationTool, isProcessStartTool } from "./preflight.js";
-import { configureGuardianTelemetry, readGuardianStatus, recordGuardianEvent, recordGuardianRedaction, sessionFingerprint } from "./telemetry.js";
+import { configureGuardianTelemetry, readGuardianActivity, readGuardianStatus, recordGuardianEvent, recordGuardianRedaction, resolveTelemetrySettings, sessionFingerprint } from "./telemetry.js";
 import { guardianResetReport } from "./commands.js";
 import { auditReasons } from "./audit.js";
 import { VerificationSnapshotStore, type VerificationSnapshot } from "./evidence.js";
@@ -45,25 +47,35 @@ import {
   isTrustedGuardianMetadata,
 } from "./provenance.js";
 import {
+  GUARDIAN_CONFIGURE_RPC_METHOD,
   GUARDIAN_INTERVENTION_CLEAR_RPC_METHOD,
   GUARDIAN_INTERVENTION_RPC_DEFINITION,
   GUARDIAN_INTERVENTION_RPC_METHOD,
   GUARDIAN_RESET_RPC_METHOD,
+  GUARDIAN_SNAPSHOT_RPC_METHOD,
   GUARDIAN_STATUS_RPC_METHOD,
+  GUARDIAN_UPDATE_RPC_METHOD,
   activeGuardianIntervention,
   inactiveGuardianIntervention,
   readGuardianInterventionDirectory,
   readGuardianInterventionSessionID,
+  type GuardianGuiSnapshot,
+  type GuardianInterventionSnapshot,
 } from "./intervention-rpc.js";
 import { StreamLoopWatcher } from "./stream-loop.js";
+import { applyGuardianConfigUpdate, type GuardianConfigPatch } from "./config-writer.js";
 import {
+  BRIDGE_REVISION,
+  MESH_VERSION,
   acquireSessionLease,
   clearMeshIntervention,
   forgetMeshSession,
   getBlockingSessionLease,
   getLatestMeshIntervention,
+  getMeshPeers,
   invalidateActiveMeshHandoff,
   isTrustedMeshMessage,
+  MeshLeaseCapacityError,
   recordMeshIntervention,
   registerMeshStateRpc,
   renewSessionLease,
@@ -298,11 +310,6 @@ function normalizeV2AssistantParts(part: unknown): MessagePart[] {
       rec.metadata && typeof rec.metadata === "object" && !Array.isArray(rec.metadata)
         ? (rec.metadata as Record<string, unknown>)
         : {};
-    const parentErrored =
-      normalizedState.status === "error" ||
-      normalizedState.status === "aborted" ||
-      normalizedState.status === "cancelled" ||
-      normalizedState.status === "canceled";
     const explicitNestedStatus = typeof rec.status === "string" ? rec.status : undefined;
     const callStatus =
       explicitNestedStatus ??
@@ -331,16 +338,7 @@ function normalizeV2AssistantParts(part: unknown): MessagePart[] {
         : typeof recMeta.exit === "number" && Number.isFinite(recMeta.exit)
           ? recMeta.exit
           : undefined;
-    const isBackgroundOrOutputExit =
-      rec.error !== undefined ||
-      recMeta.error === true ||
-      recMeta.status === "running" ||
-      recMeta.state === "running" ||
-      typeof recMeta.jobID === "string" ||
-      typeof recMeta.shellID === "string" ||
-      /(?:^|\n)Exit code:\s*\d+/i.test(callOutput) ||
-      /(?:^|\n)Command (?:killed by signal|timed out)\b/i.test(callOutput) ||
-      /(?:^|\n)(?:Command|Execution)\s+moved to the background\b/i.test(callOutput);
+    // A truncated row may omit the exit code of a failed command, so never infer one.
     nestedParts.push({
       type: "tool",
       tool: toolName,
@@ -352,14 +350,7 @@ function normalizeV2AssistantParts(part: unknown): MessagePart[] {
         metadata: { ...recMeta, codemode: true },
         ...(callOutput ? { output: callOutput } : {}),
         ...(rec.error !== undefined ? { error: rec.error } : {}),
-        ...(explicitExitCode !== undefined
-          ? { exitCode: explicitExitCode }
-          : explicitNestedStatus === "completed" &&
-              !parentErrored &&
-              (toolName === "shell" || toolName === "bash") &&
-              !isBackgroundOrOutputExit
-            ? { exitCode: 0 }
-            : {}),
+        ...(explicitExitCode !== undefined ? { exitCode: explicitExitCode } : {}),
       },
     });
   }
@@ -390,7 +381,7 @@ export function normalizeV2Messages(
         typeof msg.text === "string"
           ? msg.text
           : extractV2OutputText(msg.text, msg.content);
-      const trustedMesh = isTrustedMeshMessage(msg, sessionID);
+      const trustedMesh = sessionID ? isTrustedMeshMessage(msg, sessionID) : false;
       normalized.push({
         info: { id, role: "user" },
         parts: [{
@@ -572,6 +563,20 @@ function disposeRemediationLeaseEntry(entry: {
 }): void {
   if (entry.heartbeat !== undefined) clearInterval(entry.heartbeat);
   try { entry.release(); } catch {}
+}
+
+/** Returns undefined when the mesh is at lease capacity; callers must then skip remediation. */
+function tryAcquireSessionLease(
+  input: Parameters<typeof acquireSessionLease>[0],
+  directory: string | undefined
+): ReturnType<typeof acquireSessionLease> | undefined {
+  try {
+    return acquireSessionLease(input);
+  } catch (error) {
+    if (!(error instanceof MeshLeaseCapacityError)) throw error;
+    recordGuardianEvent({ kind: "inspection-error", session: sessionFingerprint(input.sessionID), rules: ["engine-inspection-failed"] }, directory);
+    return undefined;
+  }
 }
 
 function setRemediationLeaseForSession(
@@ -840,7 +845,7 @@ function recordInspectionOutcome(
 
   let retainUnverifiedIntervention = false;
   if (result.remediationStatus === "verified") {
-    clearMeshIntervention(sessionID, "opencode-guardian");
+    clearOwnMeshIntervention(sessionID);
     toastNotifier?.clear?.(sessionID);
     const verifiedRules = result.pendingRemediationRules?.length
       ? result.pendingRemediationRules
@@ -908,7 +913,7 @@ function recordInspectionOutcome(
     result.remediationStatus !== "failed" &&
     !retainUnverifiedIntervention
   ) {
-    clearMeshIntervention(sessionID, "opencode-guardian");
+    clearOwnMeshIntervention(sessionID);
   }
 
   if (findings.length && !(result.decision === "block" && result.combinedRemediationPrompt)) {
@@ -1018,7 +1023,7 @@ export async function finalizeSubagentHandoff(input: {
       }
       if (round === MAX_SUBAGENT_HANDOFF_ROUNDS - 1) {
         result.rollback?.();
-        clearMeshIntervention(input.sessionID, "opencode-guardian");
+        clearOwnMeshIntervention(input.sessionID);
         throw new Error("[opencode-guardian handoff] remediation did not converge before the safety limit.");
       }
       const leaseTtlMs =
@@ -1029,13 +1034,27 @@ export async function finalizeSubagentHandoff(input: {
         typeof input.remediationTimeoutMs === "number" && Number.isFinite(input.remediationTimeoutMs) && input.remediationTimeoutMs > 0
           ? input.remediationTimeoutMs
           : 10 * 60_000;
-      const releaseRemediationLease = acquireSessionLease({
+      const releaseRemediationLease = tryAcquireSessionLease({
         sessionID: input.sessionID,
         owner: "opencode-guardian",
         kind: "active_remediation",
         ttlMs: leaseTtlMs,
         reason: "guardian-subagent-remediation",
-      });
+      }, input.directory);
+      if (!releaseRemediationLease) {
+        result.rollback?.();
+        recordMeshIntervention({
+          sessionID: input.sessionID,
+          directory: input.directory,
+          owner: "opencode-guardian",
+          kind: "post-remediation",
+          ruleIds: findings.map((item) => item.ruleId),
+          deterministic: true,
+          active: true,
+          updatedAt: Date.now(),
+        });
+        throw new Error("[opencode-guardian handoff] remediation lease capacity exhausted; subagent result withheld.");
+      }
       const heartbeatMs = Math.max(30, Math.floor(leaseTtlMs / 3));
       const leaseHeartbeat = setInterval(() => {
         if (input.signal?.aborted) return;
@@ -1135,7 +1154,7 @@ export async function finalizeSubagentHandoff(input: {
         });
       } catch {
         result.rollback?.();
-        clearMeshIntervention(input.sessionID, "opencode-guardian");
+        clearOwnMeshIntervention(input.sessionID);
         recordGuardianEvent({
           kind: "inspection-error",
           session: sessionFingerprint(input.sessionID),
@@ -1155,23 +1174,77 @@ export async function finalizeSubagentHandoff(input: {
     }
 
     if (result.remediationStatus === "failed") {
-      clearMeshIntervention(input.sessionID, "opencode-guardian");
+      clearOwnMeshIntervention(input.sessionID);
       throw new Error("[opencode-guardian handoff] unresolved Guardian findings; subagent result withheld.");
     }
 
     const latest = latestAssistantText(messages);
     if (remediated && !latest) {
-      clearMeshIntervention(input.sessionID, "opencode-guardian");
+      clearOwnMeshIntervention(input.sessionID);
       throw new Error("[opencode-guardian handoff] remediated subagent produced no final text result.");
     }
     return latest;
   }
 
-  clearMeshIntervention(input.sessionID, "opencode-guardian");
+  clearOwnMeshIntervention(input.sessionID);
   throw new Error("[opencode-guardian handoff] subagent finalization exceeded its bounded loop.");
 }
 
-export function hasUnfinishedBackgroundTool(messages: readonly SessionMessage[]): boolean {
+function isPersistentRecord(value: unknown): boolean {
+  return Boolean(value && typeof value === "object" && (value as { persistent?: unknown }).persistent === true);
+}
+
+function stringIDs(...values: unknown[]): string[] {
+  return values.filter((value): value is string => typeof value === "string" && value.length > 0);
+}
+
+/** Only host shells may declare `persistent`; MCP metadata is untrusted. */
+function isNativeShellTool(tool: string): boolean {
+  return tool === "shell" || tool === "bash" || tool === "tools.shell" || tool === "tools.bash";
+}
+
+/** A Code Mode callID is shared between jobs, so it identifies one only when no job identifier exists. */
+function jobIdentifiers(rec: Record<string, unknown>, ...fallback: unknown[]): string[] {
+  const jobIDs = stringIDs(rec.jobID, rec.shellID);
+  return jobIDs.length > 0 ? jobIDs : stringIDs(...fallback, rec.id, rec.callID);
+}
+
+function isPersistentJob(job: unknown, persistentIDs: ReadonlySet<string> | undefined): boolean {
+  if (!job || typeof job !== "object") return false;
+  const rec = job as Record<string, unknown>;
+  if (isPersistentRecord(rec) || isPersistentRecord(rec.metadata) || isPersistentRecord(rec.input)) return true;
+  return jobIdentifiers(rec).some((id) => persistentIDs?.has(id));
+}
+
+function collectPersistentShellIDs(messages: readonly SessionMessage[], into: Set<string>): Set<string> {
+  for (const msg of messages) {
+    for (const part of msg.parts) {
+      const toolName = typeof part.tool === "string" ? part.tool : typeof part.name === "string" ? part.name : "";
+      if (part.type !== "tool" || !part.state || !isNativeShellTool(toolName)) continue;
+      const meta = part.state.metadata;
+      if (!isPersistentRecord(part.state.input) && !isPersistentRecord(meta)) continue;
+      for (const id of stringIDs(part.callID, meta?.jobID, meta?.shellID)) into.add(id);
+    }
+  }
+  return into;
+}
+
+function isPersistentShellPart(part: MessagePart, persistentIDs: ReadonlySet<string>): boolean {
+  const meta = part.state?.metadata;
+  const jobIDs = stringIDs(meta?.jobID, meta?.shellID);
+  if (jobIDs.some((id) => persistentIDs.has(id))) return true;
+  const toolName = typeof part.tool === "string" ? part.tool : typeof part.name === "string" ? part.name : "";
+  if (!isNativeShellTool(toolName)) return false;
+  if (isPersistentRecord(part.state?.input) || isPersistentRecord(meta)) return true;
+  // Code Mode inner calls can share a callID with their parent; prefer job identifiers.
+  return jobIDs.length === 0 && typeof part.callID === "string" && persistentIDs.has(part.callID);
+}
+
+export function hasUnfinishedBackgroundTool(
+  messages: readonly SessionMessage[],
+  persistentShellIDs?: ReadonlySet<string>
+): boolean {
+  const persistentIDs = collectPersistentShellIDs(messages, new Set(persistentShellIDs));
   const lastHumanIdx = messages.findLastIndex(
     (msg) =>
       msg.info.role === "user" &&
@@ -1245,6 +1318,11 @@ export function hasUnfinishedBackgroundTool(messages: readonly SessionMessage[])
         shellID ??
         jobID ??
         (typeof part.callID === "string" ? part.callID : undefined);
+      // Dev servers and daemons never finish, so they must not hold the turn open.
+      if (isPersistentShellPart(part, persistentIDs)) {
+        if (id) activeIDs.delete(id);
+        continue;
+      }
       const isMovedToBackground =
         /(?:^|\n)(?:Command|Execution)\s+moved to the background\b/i.test(outputText) ||
         /(?:^|\n)The (?:command|execution) did not finish within its timeout\b[\s\S]*\bmoved to the background\b/i.test(outputText) ||
@@ -1286,7 +1364,8 @@ async function handleSessionIdle(
   isSubagent?: boolean | undefined,
   resolveCapability?: (() => Promise<AgentMutationProfile>) | undefined,
   toastNotifier?: GuardianToastNotifier | undefined,
-  ownerInstanceId?: number | undefined
+  ownerInstanceId?: number | undefined,
+  persistentShellIDs?: (() => ReadonlySet<string> | undefined) | undefined
 ): Promise<boolean> {
   let stage: "message-fetch" | "engine-inspect" | "prompt-send" = "message-fetch";
   let acquiredLeaseToken: string | undefined;
@@ -1297,7 +1376,7 @@ async function handleSessionIdle(
     }
     const messages = await fetchMessages();
     if (signal?.aborted) return false;
-    if (hasUnfinishedBackgroundTool(messages)) return false;
+    if (hasUnfinishedBackgroundTool(messages, persistentShellIDs?.())) return false;
     const lastAssistantID = messages.findLast((m) => m.info.role === "assistant")?.info.id;
     if (lastAssistantID && wasMessageInspectedInProcess(sessionID, lastAssistantID)) {
       return false;
@@ -1367,13 +1446,19 @@ async function handleSessionIdle(
         updatedAt: Date.now(),
       });
       releaseRemediationLeaseForSession(sessionID, ownerInstanceId);
-      const releaseRemediationLease = acquireSessionLease({
+      const releaseRemediationLease = tryAcquireSessionLease({
         sessionID,
         owner: "opencode-guardian",
         kind: "active_remediation",
         ttlMs: 45_000,
         reason: "guardian-remediation",
-      });
+      }, directory);
+      if (!releaseRemediationLease) {
+        result.rollback?.();
+        rollbackProcessInspect?.();
+        clearOwnMeshIntervention(sessionID);
+        return false;
+      }
       acquiredLeaseToken = releaseRemediationLease.leaseToken;
       setRemediationLeaseForSession(sessionID, releaseRemediationLease, {
         ...(ownerInstanceId !== undefined ? { instanceId: ownerInstanceId } : {}),
@@ -1385,7 +1470,7 @@ async function handleSessionIdle(
           releaseRemediationLeaseForSession(sessionID, ownerInstanceId, acquiredLeaseToken);
           result.rollback?.();
           rollbackProcessInspect?.();
-          clearMeshIntervention(sessionID, "opencode-guardian");
+          clearOwnMeshIntervention(sessionID);
           return false;
         }
         await sendPrompt(result.combinedRemediationPrompt);
@@ -1404,7 +1489,7 @@ async function handleSessionIdle(
         releaseRemediationLeaseForSession(sessionID, ownerInstanceId, acquiredLeaseToken);
         result.rollback?.();
         rollbackProcessInspect?.();
-        clearMeshIntervention(sessionID, "opencode-guardian");
+        clearOwnMeshIntervention(sessionID);
         throw promptError;
       }
     } else if (result.results.length > 0) {
@@ -1432,6 +1517,14 @@ async function handleSessionIdle(
     // Error objects may contain private paths and disrupt the interactive TUI.
     // The redacted inspection-error event above is the only diagnostic.
   }
+}
+
+/** Clears only Guardian's own record; hi-mesh v1 clears by session without an owner filter. */
+function clearOwnMeshIntervention(sessionID: string): void {
+  const latest = getLatestMeshIntervention(sessionID);
+  if (latest && latest.owner !== "opencode-guardian") return;
+  const clear: (sessionID: string, owner?: string) => void = clearMeshIntervention;
+  clear(sessionID, "opencode-guardian");
 }
 
 /** Records only recognized shell/file calls and a rule code, never raw commands. */
@@ -1474,7 +1567,7 @@ function inspectPreflight(
     throw new GuardianPreflightError(finding);
   }
   if (sessionID && getLatestMeshIntervention(sessionID)?.kind === "preflight-blocked") {
-    clearMeshIntervention(sessionID, "opencode-guardian");
+    clearOwnMeshIntervention(sessionID);
   }
 }
 
@@ -1554,8 +1647,8 @@ function hasExplicitGuardianConfigOrInstall(dir: string): boolean {
 
 function hasGlobalGuardianInstall(): boolean {
   const globalDir = globalOpenCodeConfigDir();
+  // opencode-guardian.json is not proof of a global install: the GUI writes it for any install.
   return (
-    fs.existsSync(path.join(globalDir, "opencode-guardian.json")) ||
     fs.existsSync(path.join(globalDir, "opencode-guard.json")) ||
     fs.existsSync(path.join(globalDir, "plugins", "opencode-guardian")) ||
     fs.existsSync(path.join(globalDir, "plugin", "opencode-guardian")) ||
@@ -1599,6 +1692,7 @@ interface GuardianInstanceEntry {
   id: number;
   directory: string;
   canonicalDir: string;
+  refreshConfig?: () => void;
 }
 
 interface GuardianProcessRegistry {
@@ -1974,6 +2068,37 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
       return { directory, verified: false };
     }
   };
+  const unresolvedSessionsWarned = new Set<string>();
+  /**
+   * In project-local installs a failed session lookup leaves the scope unknown, which keeps the
+   * startup policy. Returns undefined only when the event's location proves the session foreign.
+   */
+  const resolveInspectionDirectory = async (
+    sessionID: string,
+    event: unknown
+  ): Promise<string | undefined> => {
+    const resolved = await resolveSessionDirectoryDetailed(sessionID);
+    if (resolved.verified || !isProjectLocalPluginInstall(directory)) return resolved.directory;
+    if (!unresolvedSessionsWarned.has(sessionID)) {
+      unresolvedSessionsWarned.add(sessionID);
+      if (unresolvedSessionsWarned.size > 512) {
+        const oldest = unresolvedSessionsWarned.values().next().value;
+        if (oldest !== undefined) unresolvedSessionsWarned.delete(oldest);
+      }
+      recordGuardianEvent({
+        kind: "verification-unavailable",
+        session: sessionFingerprint(sessionID),
+        rules: ["verification-snapshot-unavailable"],
+        reasons: [{ rule: "verification-snapshot-unavailable", code: "verification-snapshot-unavailable" }],
+      }, directory);
+    }
+    const hints = event as { cwd?: unknown; location?: { directory?: unknown } } | undefined;
+    const located = stringIDs(hints?.location?.directory);
+    const inScope = stringIDs(hints?.cwd, ...located)
+      .find((candidate) => isDirectoryInGuardianScope(directory, candidate));
+    // A command cwd outside the project does not prove where its session lives.
+    return inScope ?? (located.length > 0 ? undefined : directory);
+  };
   const forgetSessionRuntime = (sessionID: string): void => {
     for (const runtime of runtimeByDirectory.values()) {
       runtime.engine.forgetSession(sessionID);
@@ -1984,12 +2109,15 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
   const verificationStore = new VerificationSnapshotStore();
   const BACKGROUND_JOB_STALE_TTL_MS = 10 * 60_000;
   const backgroundSessions = new Set<string>();
-  const sessionBackgroundJobs = new Map<string, Map<string, number>>();
+  const sessionBackgroundJobs = new Map<string, Map<string, { updatedAt: number; ids: string[] }>>();
+  const persistentShells = new Map<string, Set<string>>();
   const pruneStaleBackgroundJobs = (sessionID: string, now = Date.now()): void => {
     const jobs = sessionBackgroundJobs.get(sessionID);
     if (!jobs) return;
-    for (const [jobKey, updatedAt] of jobs.entries()) {
-      if (now - updatedAt > BACKGROUND_JOB_STALE_TTL_MS) {
+    const persistentIDs = persistentShells.get(sessionID);
+    for (const [jobKey, job] of jobs.entries()) {
+      // A job can be reported before its launch is known to be persistent.
+      if (now - job.updatedAt > BACKGROUND_JOB_STALE_TTL_MS || job.ids.some((id) => persistentIDs?.has(id))) {
         jobs.delete(jobKey);
       }
     }
@@ -1997,6 +2125,31 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
       sessionBackgroundJobs.delete(sessionID);
       backgroundSessions.delete(sessionID);
     }
+  };
+  const rememberPersistentShell = (sessionID: string, ids: readonly string[]): void => {
+    if (ids.length === 0) return;
+    const known = persistentShells.get(sessionID) ?? new Set<string>();
+    for (const id of ids) {
+      known.delete(id);
+      known.add(id);
+    }
+    while (known.size > 128) {
+      const oldest = known.values().next().value;
+      if (oldest === undefined) break;
+      known.delete(oldest);
+    }
+    persistentShells.delete(sessionID);
+    persistentShells.set(sessionID, known);
+    while (persistentShells.size > 512) {
+      const oldest = persistentShells.keys().next().value;
+      if (oldest === undefined) break;
+      persistentShells.delete(oldest);
+    }
+    pruneStaleBackgroundJobs(sessionID);
+  };
+  const backgroundJobEntry = (job: unknown, key: string, updatedAt: number): { updatedAt: number; ids: string[] } => {
+    const rec = (job && typeof job === "object" ? job : {}) as Record<string, unknown>;
+    return { updatedAt, ids: jobIdentifiers(rec, key) };
   };
   const backgroundJobKey = (job: unknown): string | undefined => {
     if (!job || typeof job !== "object") return undefined;
@@ -2058,13 +2211,14 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
     }
     if (activeRemediationLeases.has(sid)) return undefined;
     if (getBlockingSessionLease(sid, "active_remediation", "opencode-guardian")) return undefined;
-    const rel = acquireSessionLease({
+    const rel = tryAcquireSessionLease({
       sessionID: sid,
       owner: "opencode-guardian",
       kind: "active_remediation",
       ttlMs: 10_000,
       reason: "guardian-inspecting",
-    });
+    }, sessionDirectories.get(sid) ?? directory);
+    if (!rel) return undefined;
     setRemediationLeaseForSession(sid, rel, {
       instanceId,
       ttlMs: 10_000,
@@ -2205,6 +2359,7 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
               }
             }
             fetchedNormalizedMessages = normalized;
+            rememberPersistentShell(sessionID, [...collectPersistentShellIDs(normalized, new Set())]);
             return normalized;
           },
           async (text) => {
@@ -2289,7 +2444,8 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
               }
             : undefined,
           toastNotifier,
-          instanceId
+          instanceId,
+          () => persistentShells.get(sessionID)
         );
       } finally {
         releaseProcessIdleSlot();
@@ -2303,6 +2459,310 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
         releasePreInspectionLease(sessionID, ownedPreLeaseHolder);
       }
     }
+  };
+
+  const updateManager = createGuardianUpdateManager({
+    packageRoot: fileURLToPath(new URL("..", import.meta.url)),
+    directory,
+    signal: controller.signal,
+    ...(typeof context.plugin?.list === "function"
+      ? { listPlugins: (input) => context.plugin.list(input) }
+      : {}),
+  });
+
+  const lookupIntervention = async (sessionID: string): Promise<GuardianInterventionSnapshot> => {
+    const resolved = await resolveSessionDirectoryDetailed(sessionID);
+    if (isProjectLocalPluginInstall(directory) && !resolved.verified) {
+      return inactiveGuardianIntervention();
+    }
+    if (!isDirectoryInGuardianScope(directory, resolved.directory)) {
+      return inactiveGuardianIntervention();
+    }
+    const entry = interventionSnapshots.get(sessionID);
+    if (!entry) return inactiveGuardianIntervention();
+    const now = Date.now();
+    if (now >= entry.expiresAt) {
+      toastNotifier.clear?.(sessionID);
+      return inactiveGuardianIntervention();
+    }
+    return activeGuardianIntervention({
+      ...entry.payload,
+      duration: Math.max(1, entry.expiresAt - now),
+    });
+  };
+
+  const rpcTargetDirectory = (input: unknown, rpcContext: unknown): string | undefined => {
+    const contextDir = (rpcContext as { location?: { directory?: unknown } } | undefined)?.location?.directory;
+    return typeof contextDir === "string" && contextDir.trim()
+      ? contextDir
+      : readGuardianInterventionDirectory(input);
+  };
+
+  const isRestartRequired = (preflightEnabled: boolean, secretsEnabled: boolean): boolean =>
+    Boolean((preflightEnabled && !isPreflightReady()) || (secretsEnabled && !secretsHooksRegistered()));
+
+  const applyRuntimeConfig = (
+    runtimeKey: string,
+    runtime: NonNullable<ReturnType<typeof runtimeByDirectory.get>>,
+    nextConfig: typeof mergedConfig
+  ): void => {
+    configureGuardianTelemetry(runtimeKey, nextConfig.telemetry, instanceId);
+    runtime.config = nextConfig;
+    runtime.sanitizer = resolveSanitizerOptions(nextConfig);
+    runtime.engine.updateConfig(nextConfig);
+  };
+
+  const syncCachedRuntime = (targetDirectory: string, nextConfig: typeof mergedConfig): void => {
+    const target = realpathLoose(targetDirectory);
+    for (const [runtimeKey, runtime] of runtimeByDirectory) {
+      if (
+        realpathLoose(runtimeKey) === target &&
+        isDirectoryInGuardianScope(directory, runtimeKey) &&
+        JSON.stringify(runtime.config) !== JSON.stringify(nextConfig)
+      ) {
+        applyRuntimeConfig(runtimeKey, runtime, nextConfig);
+      }
+    }
+  };
+
+  const buildGuiSnapshot = async (
+    sessionID: string,
+    targetDirectory: string,
+    refresh: boolean
+  ): Promise<GuardianGuiSnapshot> => {
+    let configValid = true;
+    let config: typeof mergedConfig;
+    try {
+      config = resolveEffectiveConfig(loadConfig(targetDirectory), context.options);
+    } catch {
+      configValid = false;
+      config = runtimeByDirectory.get(targetDirectory)?.config ?? DEFAULT_CONFIG;
+    }
+    // Hooks enforce the cached config, so bring it up to date with what is reported.
+    if (configValid) syncCachedRuntime(targetDirectory, config);
+    const [intervention, pluginUpdate] = await Promise.all([
+      lookupIntervention(sessionID),
+      updateManager.getStatus({
+        refresh,
+        directory: targetDirectory,
+        allowNetwork: refresh || config.updateNotice?.enabled !== false,
+        background: true,
+      }),
+    ]);
+
+    // No await may separate registration from removal: this owner must not leak into runtime logging.
+    let status: ReturnType<typeof readGuardianStatus>;
+    let telemetryLevel: GuardianGuiSnapshot["telemetryLevel"];
+    const telemetryOwner = `${instanceId}:snapshot`;
+    configureGuardianTelemetry(targetDirectory, config.telemetry, telemetryOwner);
+    try {
+      const telemetry = resolveTelemetrySettings(targetDirectory);
+      telemetryLevel = telemetry.enabled ? telemetry.level : "off";
+      status = readGuardianStatus(targetDirectory);
+    } finally {
+      configureGuardianTelemetry(targetDirectory, undefined, telemetryOwner);
+    }
+
+    const activity = readGuardianActivity(targetDirectory, 30);
+    const recentHits = new Map<string, number>();
+    for (const event of activity) {
+      for (const rule of event.rules ?? []) recentHits.set(rule, (recentHits.get(rule) ?? 0) + 1);
+    }
+    const rules = Object.keys(BUILTIN_RULES).map((id) => {
+      const entry = config.rules?.[id];
+      const fallback = DEFAULT_CONFIG.rules?.[id];
+      const defaultSeverity = (typeof fallback === "string" ? fallback : fallback?.severity) ?? "error";
+      const severity = (typeof entry === "string" ? entry : entry?.severity) ?? defaultSeverity;
+      return {
+        id,
+        severity,
+        defaultSeverity,
+        isOverride: severity !== defaultSeverity,
+        recentHits: recentHits.get(id) ?? 0,
+      };
+    });
+
+    const enabled = config.enabled !== false;
+    const preflightMode =
+      enabled && config.preflight?.enabled === true ? (config.preflight.mode ?? "strict") : "disabled";
+    // Live hooks leave no log record when telemetry is off.
+    const preflightLive = preflightMode !== "disabled" && !controller.signal.aborted && isPreflightReady();
+    const secretsEnabled = enabled && config.secrets?.enabled !== false;
+    const remediationBudget = config.remediationBudget ?? 1;
+    const peers = getMeshPeers({ directory: targetDirectory });
+    return {
+      version: pluginUpdate.current,
+      now: Date.now(),
+      sessionID,
+      configValid,
+      enabled,
+      protectionMode: !enabled ? "disabled" : preflightMode === "disabled" ? "standard" : preflightMode,
+      preflightMode,
+      preflightState:
+        preflightLive || status.preflight === "active"
+          ? "active"
+          : status.preflight === "unknown" ? "unknown" : "inactive",
+      secretsEnabled,
+      telemetryLevel,
+      remediationBudget,
+      allowProjectOverrides: config.allowProjectOverrides !== false,
+      hasCustomConfig:
+        rules.some((rule) => rule.isOverride) ||
+        !secretsEnabled ||
+        preflightMode !== "disabled" ||
+        remediationBudget !== (DEFAULT_CONFIG.remediationBudget ?? 1) ||
+        telemetryLevel !== "violations",
+      hooksRegistered: { preflight: isPreflightReady(), secrets: secretsHooksRegistered() },
+      restartRequired: isRestartRequired(preflightMode !== "disabled", secretsEnabled),
+      intervention,
+      stats: {
+        inspected: status.inspected,
+        blocked: status.blocked,
+        redacted: status.redacted ?? 0,
+        warnings: status.warnings,
+        remediations: status.remediations,
+        verified: status.verified,
+        failed: status.failed,
+        unverified: status.unverified,
+        errors: status.errors,
+        streamStops: status.streamStops,
+        streamVerified: status.streamVerified,
+        streamIneffective: status.streamIneffective,
+        lastKind: status.lastKind ?? null,
+        lastAt: status.lastEvent ?? null,
+        truncated: status.truncated,
+      },
+      rules,
+      recentActivity: activity.slice(0, 12).map((event) => ({
+        at: event.at,
+        kind: event.kind,
+        ...(event.tool ? { tool: event.tool } : {}),
+        ...(event.rules?.length ? { rules: event.rules } : {}),
+      })),
+      mesh: {
+        protocol: "hi-mesh",
+        wireMajor: MESH_VERSION,
+        revision: BRIDGE_REVISION,
+        peerCount: peers.length,
+        peers: [...new Set(peers.map((peer) => String(peer.id).replace(/\p{Cc}/gu, "").trim().slice(0, 128)))]
+          .filter(Boolean)
+          .sort()
+          .slice(0, 12),
+        blockingLease: getBlockingSessionLease(sessionID, "active_remediation", "opencode-guardian")?.kind ?? null,
+      },
+      pluginUpdate,
+    };
+  };
+
+  const refreshCachedRuntimes = (): void => {
+    for (const [runtimeKey, existing] of Array.from(runtimeByDirectory.entries())) {
+      try {
+        if (!isDirectoryInGuardianScope(directory, runtimeKey)) {
+          runtimeByDirectory.delete(runtimeKey);
+          configureGuardianTelemetry(runtimeKey, undefined, instanceId);
+          continue;
+        }
+        applyRuntimeConfig(runtimeKey, existing, resolveEffectiveConfig(loadConfig(runtimeKey), context.options));
+      } catch {
+        // Keep previous engine state intact, but record a visible audit error so operators know reload was rejected.
+        recordGuardianEvent({
+          kind: "inspection-error",
+          rules: ["config-reload-failed"],
+          reasons: [{ rule: "config-reload-failed", code: "config-reload-failed" }],
+        }, runtimeKey);
+      }
+    }
+    toastNotifiersByDirectory.clear();
+  };
+  const registryEntry = getGuardianProcessRegistry().activeInstances.get(instanceId);
+  if (registryEntry) registryEntry.refreshConfig = refreshCachedRuntimes;
+
+  const configureGuardian = async (input: unknown, rpcContext: unknown) => {
+    const refuse = (message: string) => ({ ok: false, restartRequired: false, message });
+    if (!input || typeof input !== "object" || Array.isArray(input)) return refuse("Invalid configuration request.");
+    if (isProjectLocalPluginInstall(directory)) {
+      return refuse("Project-local Guardian installs cannot modify global user settings.");
+    }
+    const { sessionID: rawSessionID, directory: rawDirectory, ...patch } = input as Record<string, unknown>;
+    const sessionID = readGuardianInterventionSessionID(input);
+    if (
+      (rawSessionID !== undefined && !sessionID) ||
+      (rawDirectory !== undefined && !readGuardianInterventionDirectory(input))
+    ) {
+      return refuse("Invalid sessionID or directory.");
+    }
+    let targetDirectory = rpcTargetDirectory(input, rpcContext);
+    if (!targetDirectory && sessionID) {
+      targetDirectory = (await resolveSessionDirectoryDetailed(sessionID)).directory;
+    }
+    targetDirectory ??= directory;
+    if (controller.signal.aborted || !isDirectoryInGuardianScope(directory, targetDirectory)) {
+      return refuse("Refused: target project is outside Guardian scope.");
+    }
+    try {
+      loadConfig(targetDirectory);
+    } catch {
+      return refuse("Refused: fix the invalid Guardian configuration file first.");
+    }
+
+    const update = applyGuardianConfigUpdate(
+      path.join(globalOpenCodeConfigDir(), "opencode-guardian.json"),
+      patch as GuardianConfigPatch,
+      new Set(Object.keys(BUILTIN_RULES))
+    );
+    if (!update.ok) return refuse(update.message);
+
+    for (const instance of getGuardianProcessRegistry().activeInstances.values()) {
+      instance.refreshConfig?.();
+    }
+    let snapshot: GuardianGuiSnapshot;
+    try {
+      snapshot = await buildGuiSnapshot(sessionID ?? "guardian-gui", targetDirectory, false);
+    } catch {
+      const active = runtimeByDirectory.get(targetDirectory)?.config ?? mergedConfig;
+      return {
+        ok: true,
+        restartRequired: isRestartRequired(
+          active.preflight?.enabled === true,
+          active.secrets?.enabled !== false
+        ),
+        message: `${update.message} The active settings could not be read back.`,
+      };
+    }
+
+    const requested = patch as GuardianConfigPatch;
+    // Explicit values win over the reset in the same request.
+    const expected: GuardianConfigPatch = requested.resetDefaults
+      ? {
+          secretsEnabled: true,
+          preflightMode: "disabled",
+          remediationBudget: DEFAULT_CONFIG.remediationBudget ?? 1,
+          telemetryLevel: "violations",
+          ...requested,
+          rules: {
+            ...Object.fromEntries(snapshot.rules.map((rule) => [rule.id, rule.defaultSeverity])),
+            ...requested.rules,
+          },
+        }
+      : requested;
+    const overridden: string[] = [
+      ...Object.entries(expected.rules ?? {})
+        .filter(([id, severity]) => snapshot.rules.find((rule) => rule.id === id)?.severity !== severity)
+        .map(([id]) => id),
+      ...(["secretsEnabled", "preflightMode", "remediationBudget", "telemetryLevel"] as const)
+        .filter((key) => expected[key] !== undefined && expected[key] !== snapshot[key]),
+    ];
+    return {
+      ok: true,
+      restartRequired: snapshot.restartRequired,
+      message: [
+        update.message,
+        overridden.length ? `Overridden by project, plugin or environment settings: ${overridden.join(", ")}.` : "",
+        snapshot.restartRequired ? "Restart OpenCode to fully apply protection." : "",
+      ].filter(Boolean).join(" "),
+      overridden,
+      snapshot,
+    };
   };
 
   if (typeof context.rpc?.register === "function") {
@@ -2321,24 +2781,7 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
           [GUARDIAN_INTERVENTION_RPC_METHOD]: async (input) => {
             const sessionID = readGuardianInterventionSessionID(input);
             if (!sessionID) return inactiveGuardianIntervention();
-            const resolved = await resolveSessionDirectoryDetailed(sessionID);
-            if (isProjectLocalPluginInstall(directory) && !resolved.verified) {
-              return inactiveGuardianIntervention();
-            }
-            if (!isDirectoryInGuardianScope(directory, resolved.directory)) {
-              return inactiveGuardianIntervention();
-            }
-            const entry = interventionSnapshots.get(sessionID);
-            if (!entry) return inactiveGuardianIntervention();
-            const now = Date.now();
-            if (now >= entry.expiresAt) {
-              toastNotifier.clear?.(sessionID);
-              return inactiveGuardianIntervention();
-            }
-            return activeGuardianIntervention({
-              ...entry.payload,
-              duration: Math.max(1, entry.expiresAt - now),
-            });
+            return lookupIntervention(sessionID);
           },
           [GUARDIAN_INTERVENTION_CLEAR_RPC_METHOD]: async (input, ...rest: unknown[]) => {
             const sessionID = readGuardianInterventionSessionID(input);
@@ -2350,7 +2793,7 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
               ) {
                 return { cleared: false };
               }
-              clearMeshIntervention(sessionID, "opencode-guardian");
+              clearOwnMeshIntervention(sessionID);
               toastNotifier.clear?.(sessionID);
               return { cleared: true };
             }
@@ -2373,13 +2816,13 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
                 sessionDir = resolved.directory;
               }
               if (sessionDir === targetDirectory) {
-                clearMeshIntervention(activeSessionID, "opencode-guardian");
+                clearOwnMeshIntervention(activeSessionID);
                 toastNotifier.clear?.(activeSessionID);
               }
             }
             for (const [knownSessionID, knownDir] of sessionDirectories.entries()) {
               if (knownDir === targetDirectory) {
-                clearMeshIntervention(knownSessionID, "opencode-guardian");
+                clearOwnMeshIntervention(knownSessionID);
               }
             }
             dispatchGuardianToastClear({ directory: targetDirectory });
@@ -2417,6 +2860,39 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
             const ok = !report.message.startsWith("Reset failed");
             return { ok, title: report.title, message: report.message };
           },
+          [GUARDIAN_SNAPSHOT_RPC_METHOD]: async (input, ...rest: unknown[]) => {
+            const sessionID = readGuardianInterventionSessionID(input);
+            if (!sessionID) return { ok: false };
+            let targetDirectory = rpcTargetDirectory(input, rest[0]);
+            if (!targetDirectory) {
+              const resolved = await resolveSessionDirectoryDetailed(sessionID);
+              if (isProjectLocalPluginInstall(directory) && !resolved.verified) return { ok: false };
+              targetDirectory = resolved.directory;
+            }
+            if (!isDirectoryInGuardianScope(directory, targetDirectory)) return { ok: false };
+            const snapshot = await buildGuiSnapshot(
+              sessionID,
+              targetDirectory,
+              (input as { refresh?: unknown }).refresh === true
+            );
+            return { ok: true, snapshot };
+          },
+          [GUARDIAN_UPDATE_RPC_METHOD]: async (input, ...rest: unknown[]) => {
+            const targetDirectory = rpcTargetDirectory(input, rest[0]) ?? directory;
+            if (!isDirectoryInGuardianScope(directory, targetDirectory)) {
+              return {
+                ok: false,
+                status: "unsupported" as const,
+                message: "Update refused: target project is outside Guardian scope.",
+              };
+            }
+            return updateManager.applyUpdate({
+              confirm: (input as { confirm?: unknown }).confirm === true,
+              directory: targetDirectory,
+            });
+          },
+          [GUARDIAN_CONFIGURE_RPC_METHOD]: async (input, ...rest: unknown[]) =>
+            configureGuardian(input, rest[0]),
         }
       );
       if (rpcRegistration && typeof rpcRegistration.dispose === "function") {
@@ -2553,6 +3029,7 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
     );
   };
   const projectLocalInstall = isProjectLocalPluginInstall(directory);
+  const secretsHooksRegistered = (): boolean => toolAfterReady && modelRequestProtectionReady;
   if (typeof context.tool?.hook === "function") {
     const toolRegistrations: Array<{ dispose(): Promise<void> | void }> = [];
     const canFinalizeSubagent =
@@ -2565,10 +3042,8 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
       try {
         const before = await context.tool.hook("execute.before", async (event) => {
           if (controller.signal.aborted) return;
-          const resolvedDir = await resolveSessionDirectoryDetailed(event.sessionID);
-          if (controller.signal.aborted) return;
-          if (projectLocalInstall && !resolvedDir.verified) return;
-          const runtimeDirectory = resolvedDir.directory;
+          const runtimeDirectory = await resolveInspectionDirectory(event.sessionID, event);
+          if (controller.signal.aborted || runtimeDirectory === undefined) return;
           if (!isDirectoryInGuardianScope(directory, runtimeDirectory)) return;
           const runtime = runtimeForDirectory(runtimeDirectory);
           if (runtime.config.enabled === false) return;
@@ -2591,6 +3066,9 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
               runtime.config.preflight?.mode ?? "strict",
               runtime.config.secrets?.enabled === false ? undefined : (runtime.sanitizer ?? undefined)
             );
+          }
+          if (event.id && isNativeShellTool(event.tool) && isPersistentRecord(event.input)) {
+            rememberPersistentShell(event.sessionID, [event.id]);
           }
 
           if (toolAfterReady && event.input && typeof event.input === "object" && !Array.isArray(event.input)) {
@@ -2638,17 +3116,22 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
           input.background !== true &&
           Boolean(pruneExpiredForegroundHandoffs(foregroundHandoffs, event.sessionID)?.has(event.id));
 
+        // Fail-closed state for the catch below: the host treats a rejection here as a defect.
+        let redactionRequired = true;
+        let outputSanitized = false;
+        let handoffPending = tracked && event.status === "completed";
+        let handoffChildID: string | undefined;
         try {
-          const resolvedDir = await resolveSessionDirectoryDetailed(event.sessionID);
-          if (projectLocalInstall && !resolvedDir.verified) return;
-          const observedDirectory = resolvedDir.directory;
-          if (!isDirectoryInGuardianScope(directory, observedDirectory)) return;
+          const observedDirectory = await resolveInspectionDirectory(event.sessionID, event);
+          if (observedDirectory === undefined || !isDirectoryInGuardianScope(directory, observedDirectory)) return;
           const runtime = runtimeForDirectory(observedDirectory);
           if (runtime.config.enabled === false) return;
+          redactionRequired = runtime.config.secrets?.enabled !== false;
 
           if (runtime.sanitizer && event.status === "error") {
             const { sanitized, redactedCount } = sanitizeV2ToolErrorWithMeta(event.error, runtime.sanitizer);
             event.error = sanitized;
+            outputSanitized = true;
             if (redactedCount > 0) {
               recordGuardianRedaction(1, observedDirectory);
             }
@@ -2665,7 +3148,7 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
             activeIntervention?.kind === "preflight-blocked" &&
             (callStartMs === undefined || callStartMs >= activeIntervention.updatedAt)
           ) {
-            clearMeshIntervention(event.sessionID, "opencode-guardian");
+            clearOwnMeshIntervention(event.sessionID);
           }
 
           if (tracked && event.status === "completed") {
@@ -2698,6 +3181,7 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
             const completed = !isBackground && (childStatus === undefined || childStatus === "completed");
 
             if (childID && completed) {
+              handoffChildID = childID;
               const child = await context.session.get({ sessionID: childID });
               if (child.parentID !== event.sessionID) {
                 throw new Error("[opencode-guardian handoff] child session ownership mismatch.");
@@ -2889,14 +3373,35 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
             }
           }
 
+          handoffPending = false;
+
           // Foreground child finalization can replace the tool result with new
           // text. Sanitize only after that rewrite so the parent never receives
           // an unsanitized revised child result.
           if (runtime.sanitizer && event.status === "completed") {
             const { sanitized, redactedCount } = sanitizeToolResultWithMeta(event.result, runtime.sanitizer);
             event.result = sanitized;
+            outputSanitized = true;
             if (redactedCount > 0) {
               recordGuardianRedaction(1, observedDirectory);
+            }
+          }
+
+          if (event.status === "completed" && isNativeShellTool(event.tool)) {
+            const launched = event.result as {
+              output?: unknown; metadata?: Record<string, unknown>;
+            } | undefined;
+            const launchedOutput = (launched?.output && typeof launched.output === "object"
+              ? launched.output
+              : {}) as Record<string, unknown>;
+            if (isPersistentRecord(input) || isPersistentRecord(launched?.metadata)) {
+              rememberPersistentShell(event.sessionID, stringIDs(
+                event.id,
+                launched?.metadata?.jobID,
+                launched?.metadata?.shellID,
+                launchedOutput.jobID,
+                launchedOutput.shellID
+              ));
             }
           }
 
@@ -2908,6 +3413,45 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
             extractV2OutputText(result?.output, result?.content),
             result?.metadata ?? {}, observedDirectory,
             event.status);
+        } catch (error) {
+          recordGuardianEvent({
+            kind: "verification-unavailable",
+            session: sessionFingerprint(event.sessionID),
+            rules: ["verification-snapshot-unavailable"],
+            reasons: [{ rule: "verification-snapshot-unavailable", code: "verification-snapshot-unavailable" }],
+          }, directory);
+          const message = error instanceof Error ? error.message : "";
+          // Only Guardian's own static handoff messages are safe to surface.
+          const withheld = handoffPending
+            ? message.startsWith("[opencode-guardian handoff]")
+              ? message
+              : "[opencode-guardian handoff] subagent finalization failed; subagent result withheld."
+            : redactionRequired && !outputSanitized
+              ? "[OUTPUT REDACTED: sanitization failure]"
+              : undefined;
+          if (withheld === undefined) return;
+          try {
+            if (event.status === "error") {
+              event.error = new Error(withheld) as unknown as typeof event.error;
+            } else {
+              event.result = {
+                output: handoffPending
+                  ? { sessionID: handoffChildID, status: "failed", output: withheld }
+                  : withheld,
+                content: withheld,
+                metadata: handoffPending ? { sessionID: handoffChildID, status: "failed" } : {},
+              } as typeof event.result;
+            }
+          } catch {
+            // Returning here would release the raw output, so reject with a static message.
+            recordGuardianEvent({
+              kind: "inspection-error",
+              session: sessionFingerprint(event.sessionID),
+              rules: ["engine-inspection-failed"],
+              reasons: [{ rule: "engine-inspection-failed", code: "engine-inspection-failed" }],
+            }, directory);
+            throw new Error("[opencode-guardian] Output withheld: unable to apply redaction");
+          }
         } finally {
           if (tracked) {
             clearForegroundHandoff(foregroundHandoffs, event.sessionID, event.id);
@@ -2968,9 +3512,9 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
             : undefined;
         let runtimeDirectory: string;
         if (sid) {
-          const resolvedDir = await resolveSessionDirectoryDetailed(sid);
-          if (projectLocalInstall && !resolvedDir.verified) return;
-          runtimeDirectory = resolvedDir.directory;
+          const resolved = await resolveInspectionDirectory(sid, eventRecord);
+          if (resolved === undefined) return;
+          runtimeDirectory = resolved;
         } else {
           runtimeDirectory =
             typeof eventRecord.location?.directory === "string" && eventRecord.location.directory.trim()
@@ -3095,7 +3639,7 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
         releasePreInspectionLease(event.sessionID);
         releaseRemediationLeaseForSession(event.sessionID, instanceId);
         invalidateActiveMeshHandoff(event.sessionID);
-        clearMeshIntervention(event.sessionID, "opencode-guardian");
+        clearOwnMeshIntervention(event.sessionID);
         foregroundHandoffs.delete(event.sessionID);
         pruneStaleBackgroundJobs(event.sessionID);
         if (!sessionBackgroundJobs.has(event.sessionID)) {
@@ -3113,9 +3657,8 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
         messages: unknown[];
         system: unknown[];
       }): Promise<ReturnType<typeof runtimeForDirectory> | undefined> => {
-        const resolved = await resolveSessionDirectoryDetailed(event.sessionID);
-        if (projectLocalInstall && !resolved.verified) return undefined;
-        const runtimeDirectory = resolved.directory;
+        const runtimeDirectory = await resolveInspectionDirectory(event.sessionID, event);
+        if (runtimeDirectory === undefined) return undefined;
         if (!isDirectoryInGuardianScope(directory, runtimeDirectory)) return undefined;
         const runtime = runtimeForDirectory(runtimeDirectory);
         if (runtime.config.enabled === false) return runtime;
@@ -3191,6 +3734,7 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
           const bg = (event as { background?: unknown }).background;
           const ownBg = Array.isArray(bg)
             ? bg.filter((job) => {
+                if (isPersistentJob(job, persistentShells.get(sid))) return false;
                 if (!job || typeof job !== "object") return true;
                 const jobSid = (job as { sessionID?: unknown }).sessionID;
                 return typeof jobSid !== "string" || jobSid.length === 0 || jobSid === sid;
@@ -3198,10 +3742,10 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
             : [];
           if (ownBg.length > 0) {
             const now = Date.now();
-            const keys = new Map<string, number>();
+            const keys = new Map<string, { updatedAt: number; ids: string[] }>();
             for (const job of ownBg) {
               const key = backgroundJobKey(job) ?? "__anonymous__";
-              keys.set(key, now);
+              keys.set(key, backgroundJobEntry(job, key, now));
             }
             sessionBackgroundJobs.delete(sid);
             sessionBackgroundJobs.set(sid, keys);
@@ -3371,6 +3915,7 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
         if (eventData.type === "session.deleted") {
           const deletedSessionID = extractEventSessionID();
           if (deletedSessionID) {
+            const deletedDirectory = sessionDirectories.get(deletedSessionID) ?? eventLocationDir;
             forgetQueuedIdle(deletedSessionID);
             streamWatcher.forget(deletedSessionID);
             forgetProcessSession(deletedSessionID);
@@ -3381,9 +3926,10 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
             verificationStore.forget(deletedSessionID);
             backgroundSessions.delete(deletedSessionID);
             sessionBackgroundJobs.delete(deletedSessionID);
+            persistentShells.delete(deletedSessionID);
             foregroundHandoffs.delete(deletedSessionID);
             clearAgentCapability(deletedSessionID);
-            forgetMeshSession(deletedSessionID);
+            forgetMeshSession(deletedSessionID, deletedDirectory);
             provenanceSessions.delete(deletedSessionID);
           }
           continue;
@@ -3480,11 +4026,12 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
           if (jobSessionID) {
             const jobStatus = typeof jobInfo?.status === "string" ? jobInfo.status : undefined;
             if (jobStatus === "running") {
+              if (isPersistentJob(jobInfo, persistentShells.get(jobSessionID))) continue;
               const now = Date.now();
               const key = backgroundJobKey(jobInfo) ?? "__anonymous__";
-              const jobs = sessionBackgroundJobs.get(jobSessionID) ?? new Map<string, number>();
+              const jobs = sessionBackgroundJobs.get(jobSessionID) ?? new Map<string, { updatedAt: number; ids: string[] }>();
               jobs.delete(key);
-              jobs.set(key, now);
+              jobs.set(key, backgroundJobEntry(jobInfo, key, now));
               while (jobs.size > 128) {
                 const oldestKey = jobs.keys().next().value;
                 if (oldestKey === undefined) break;
@@ -3554,28 +4101,7 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
         if (eventData.type === "config.updated") {
           defaultRuntimeSecrets.refreshEnv();
           clearAllAgentCapabilities();
-          for (const [runtimeKey, existing] of Array.from(runtimeByDirectory.entries())) {
-            try {
-              if (!isDirectoryInGuardianScope(directory, runtimeKey)) {
-                runtimeByDirectory.delete(runtimeKey);
-                configureGuardianTelemetry(runtimeKey, undefined, instanceId);
-                continue;
-              }
-              const nextConfig = resolveEffectiveConfig(loadConfig(runtimeKey), context.options);
-              configureGuardianTelemetry(runtimeKey, nextConfig.telemetry, instanceId);
-              existing.config = nextConfig;
-              existing.sanitizer = resolveSanitizerOptions(nextConfig);
-              existing.engine.updateConfig(nextConfig);
-            } catch {
-              // Keep previous engine state intact, but record a visible audit error so operators know reload was rejected.
-              recordGuardianEvent({
-                kind: "inspection-error",
-                rules: ["config-reload-failed"],
-                reasons: [{ rule: "config-reload-failed", code: "config-reload-failed" }],
-              }, runtimeKey);
-            }
-          }
-          toastNotifiersByDirectory.clear();
+          refreshCachedRuntimes();
           continue;
         }
 
@@ -3702,6 +4228,7 @@ const setup: OpenCodeV2.Plugin["setup"] = async (
     foregroundHandoffs.clear();
     backgroundSessions.clear();
     sessionBackgroundJobs.clear();
+    persistentShells.clear();
     for (const timer of interventionExpiryTimers.values()) {
       clearTimeout(timer);
     }

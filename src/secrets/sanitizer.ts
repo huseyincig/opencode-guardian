@@ -1,5 +1,6 @@
 import {
   CONNECTION_STRING_PASSWORD_REGEX,
+  isBenignKebabWordChain,
   isSensitiveKey,
   KNOWN_CREDENTIAL_PATTERNS,
   PASSWORD_HASH_PATTERNS,
@@ -40,6 +41,15 @@ const INLINE_STOPWORDS = new Set<string>([
   'valid',
 ]);
 
+const INLINE_COLON_PROSE_LEAD_WORDS = new Set<string>([
+  'see', 'use', 'set', 'get', 'run', 'add', 'via', 'for', 'the', 'not', 'how',
+  'why', 'who', 'when', 'where', 'what', 'read', 'keep', 'make', 'must', 'may',
+  'can', 'will', 'each', 'from', 'into', 'only', 'this', 'that', 'these', 'those',
+  'your', 'with', 'never', 'always', 'avoid', 'check', 'refer', 'store', 'load',
+  'do', 'does', 'should', 'would', 'could', 'please', 'ensure', 'verify', 'rotate',
+  'revoke', 'manage', 'handle', 'protect', 'redact', 'mask', 'strip', 'remove',
+  'all', 'any', 'both', 'no', 'yes', 'if', 'as', 'at', 'by', 'in', 'of', 'on', 'to',
+]);
 const DEFAULT_REPLACEMENT = '[REDACTED]';
 const FAIL_SAFE_OUTPUT = '[OUTPUT REDACTED: sanitization failure]';
 
@@ -99,6 +109,24 @@ function isCodeExpressionValue(rawVal: string, requireCodeSyntaxHint = false): b
     const segs = callMatch[1].split(/\?\.|\./);
     if (segs.length <= 3 && segs.every(isPlausibleCodeIdentifierSegment)) {
       if (!requireCodeSyntaxHint || hasCodeTerminator || segs.length >= 2) return true;
+    }
+  }
+  // Indexed element access on a clean lowercase identifier (e.g. `next[1];`, `match[0];`, `args[idx];`):
+  // require a clean lowercase code identifier root (no digits, <= 24 chars) and a small numeric or clean
+  // identifier index (plus code terminator when `requireCodeSyntaxHint` is set for `=` assignments)
+  // so raw secrets like `mySecret[2024]` or `token=abc123[0]` are NEVER exempted.
+  const indexMatch = /^([a-z_$][A-Za-z0-9_$]*(?:(?:\?\.|\.)[A-Za-z_$][A-Za-z0-9_$]*)*)\[([0-9]{1,4}|[a-z_$][A-Za-z0-9_$]{0,23})\]$/.exec(trimmed);
+  if (indexMatch?.[1] && indexMatch[2]) {
+    const segs = indexMatch[1].split(/\?\.|\./);
+    const idxPart = indexMatch[2];
+    const cleanIdx = /^[0-9]{1,4}$/.test(idxPart) || isPlausibleCodeIdentifierSegment(idxPart);
+    if (
+      segs.length <= 3 &&
+      segs.every(isPlausibleCodeIdentifierSegment) &&
+      cleanIdx &&
+      (!requireCodeSyntaxHint || hasCodeTerminator)
+    ) {
+      return true;
     }
   }
   // Plain dotted member access (e.g. `user.token`, `env.SECRET`, `process.env.API_KEY`):
@@ -460,24 +488,68 @@ export function sanitizeString(
           }
         }
 
-        const isPlainProseWord =
-          /^[A-Za-z][a-z]{2,}[.,;:!?]?$/.test(val) ||
-          /^\([A-Za-z][a-z]{2,}\)?[.,;:!?]?$/.test(val);
+        const isStructuralLiteral =
+          !quoted &&
+          (val === '[' ||
+            val === '{' ||
+            val === '[]' ||
+            val === '{}' ||
+            val === '[];' ||
+            val === '{};' ||
+            val === '[],' ||
+            val === '{},' ||
+            val.startsWith('[') ||
+            val.startsWith('{'));
+
+        const looksLikeBareSpaceCredential = (candidate: string): boolean => {
+          if (candidate.length < 8) return false;
+          // Markdown syntax, links, backticks, or heading anchors are documentation prose, not secrets.
+          if (/[*`[\]#]/.test(candidate)) return false;
+          // Pure alphabetic or hyphenated English/prose words (e.g. `indirectly`, `env-var`, `value.`).
+          const strippedEdgePunct = candidate.replace(/^[("'«]+|[.,;:!?)"'»]+$/g, '');
+          if (!strippedEdgePunct || INLINE_STOPWORDS.has(strippedEdgePunct.toLowerCase())) return false;
+          if (/^[A-Za-z]+(?:[-/][A-Za-z]+)*$/.test(strippedEdgePunct)) return false;
+          // Known credential prefixes or auth schemes are always credentials.
+          if (/^(?:sk-|gh[pousr]_|github_pat_|AKIA|AIza|xox[baprs]-|eyJ|npm_|glpat-|sk_live_|rk_live_|basic\s+|bearer\s+|token\s+)/i.test(strippedEdgePunct)) {
+            return true;
+          }
+          // Require mixed character classes (digits or symbols combined with letters, or high-entropy mixed-case+underscore)
+          // so ordinary prose/punctuation never triggers bare-whitespace redaction.
+          const hasDigit = /\d/.test(strippedEdgePunct);
+          const hasLower = /[a-z]/.test(strippedEdgePunct);
+          const hasUpper = /[A-Z]/.test(strippedEdgePunct);
+          const hasSymbol = /[^A-Za-z0-9]/.test(strippedEdgePunct);
+          if (hasDigit && (hasLower || hasUpper || hasSymbol)) return true;
+          if (hasLower && hasUpper && hasSymbol && strippedEdgePunct.length >= 10) return true;
+          return false;
+        };
+
         const skipBareSpaceProse =
           isBareWhitespaceSep &&
-          !quoted &&
-          (val.length < 6 ||
-            val.startsWith('(') ||
-            INLINE_STOPWORDS.has(val.toLowerCase()) ||
-            (!key.startsWith('-') && isPlainProseWord));
+          (quoted
+            ? !key.startsWith('-') && !isAuthHeaderKey(key) && !looksLikeBareSpaceCredential(val)
+            : val.length < 6 ||
+              val.startsWith('(') ||
+              INLINE_STOPWORDS.has(val.toLowerCase()) ||
+              (!key.startsWith('-') && !isAuthHeaderKey(key) && !looksLikeBareSpaceCredential(val)));
         const isColonSep = sep.includes(':');
+        const isEqSep = sep.includes('=');
+        const isTemplateEnvRef =
+          !quoted &&
+          (isColonSep || isEqSep) &&
+          (/^\$\{[A-Za-z_][A-Za-z0-9_.-]*\}[;,]*$/.test(val) ||
+            /^process\.env\.[A-Za-z_][A-Za-z0-9_]*[;,]*$/.test(val) ||
+            /^os\.environ\[["'][A-Za-z_][A-Za-z0-9_]*["']\][;,]*$/.test(val));
+        const nextCharAfterVal = result[valEnd];
+        const valWithCodeTerminator =
+          nextCharAfterVal === ';' || nextCharAfterVal === ',' ? `${val}${nextCharAfterVal}` : val;
         const skipCodeAnnotation =
           !quoted &&
-          isColonSep &&
+          (isColonSep || isEqSep) &&
           !isAuthHeaderKey(key) &&
           !sep.startsWith('"') &&
           !sep.startsWith("'") &&
-          isCodeExpressionValue(val, false);
+          (isTemplateEnvRef || isCodeExpressionValue(valWithCodeTerminator, isEqSep && !isColonSep));
 
         const isRuntimeMetaProperty =
           /\.(?:lastIndex|source|flags|length|prototype|name|message|stack)$/i.test(key);
@@ -485,11 +557,21 @@ export function sanitizeString(
           !quoted &&
           isColonSep &&
           /^`[a-z][a-z_-]{1,20}`[.,;:!?]?$/.test(val);
+        const isInlineColonProseContinuation =
+          !quoted &&
+          isColonSep &&
+          !isAuthHeaderKey(key) &&
+          !sep.startsWith('"') &&
+          !sep.startsWith("'") &&
+          INLINE_COLON_PROSE_LEAD_WORDS.has(val.toLowerCase()) &&
+          /^[ \t]+[A-Za-z][a-z]{1,20}(?:[ \t.,;:!?]|$)/.test(result.slice(valEnd, valEnd + 32));
 
         const shouldRedact =
           val.length > 0 &&
+          !isStructuralLiteral &&
           !isRuntimeMetaProperty &&
           !isMarkdownProseCodeToken &&
+          !isInlineColonProseContinuation &&
           isSensitiveKey(key, options.customSensitiveKeys, options.safeKeyNames) &&
           val !== replacement &&
           val !== '[REDACTED:PRIVATE_KEY]' &&
@@ -504,6 +586,9 @@ export function sanitizeString(
           redactedCount++;
           findings.push({ kind: 'key-value', category: 'inline-assignment', keyName: key });
           prefixRegex.lastIndex = cursor;
+        } else if (isStructuralLiteral) {
+          // Advance past the assignment operator so elements inside `[...]` / `{...}` are still scanned.
+          prefixRegex.lastIndex = valStart;
         } else if (valStart > matchStart + 1) {
           // Rewind to the delimiter right before `valStart` so a non-sensitive prefix
           // like `log: ` never swallows the leading delimiter of an immediately following
@@ -535,6 +620,7 @@ export function sanitizeString(
       if (pattern.regex.test(result)) {
         result = result.replace(pattern.regex, (matched) => {
           if (safeValueSet?.has(matched)) return matched;
+          if (pattern.name === 'OpenAI API Key' && isBenignKebabWordChain(matched)) return matched;
           redactedCount++;
           findings.push({ kind: 'known-pattern', category: pattern.name });
           return replacement;
@@ -703,7 +789,7 @@ export function sanitizeObject<T>(
         Boolean(value) &&
         typeof value === 'object' &&
         !Array.isArray(value) &&
-        (value as Record<string, unknown>).v === 2 &&
+        (value as Record<string, unknown>).v === 1 &&
         typeof (value as Record<string, unknown>).owner === 'string' &&
         typeof (value as Record<string, unknown>).kind === 'string';
       return recurse(value, isMeshEnvelopeCandidate);
@@ -1155,7 +1241,7 @@ export function sanitizeMessages<T = unknown>(messages: T[], options: SanitizerO
             Boolean(v) &&
             typeof v === 'object' &&
             !Array.isArray(v) &&
-            (v as Record<string, unknown>).v === 2 &&
+            (v as Record<string, unknown>).v === 1 &&
             typeof (v as Record<string, unknown>).owner === 'string' &&
             typeof (v as Record<string, unknown>).kind === 'string';
           const sanitizedVal =

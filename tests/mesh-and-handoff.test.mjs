@@ -211,17 +211,22 @@ describe("Universal Plugin Mesh & Lease Interop", () => {
     forgetMeshSession(sessionID2);
   });
 
-  test("Finding 5: parseOpenCodeHandoff accepts opencode-hi source and rejects unknown", () => {
+  test("Finding 5: parseOpenCodeHandoff accepts any well-formed hi-mesh source and rejects malformed ones", () => {
     const hiHandoff = parseOpenCodeHandoff(
       "[OPENCODE_HANDOFF:v1]\nsource=opencode-hi\naction=question_required\nkind=choice\nauto_select=allowed\nhandoff_id=hi_123"
     );
     assert.equal(hiHandoff?.source, "opencode-hi");
     assert.equal(hiHandoff?.handoffId, "hi_123");
 
-    const unknownHandoff = parseOpenCodeHandoff(
-      "[OPENCODE_HANDOFF:v1]\nsource=unknown\naction=question_required\nkind=choice\nauto_select=allowed\nhandoff_id=123"
+    const peerHandoff = parseOpenCodeHandoff(
+      "[OPENCODE_HANDOFF:v1]\nsource=third-party-peer\naction=question_required\nkind=choice\nauto_select=allowed\nhandoff_id=123"
     );
-    assert.equal(unknownHandoff, null);
+    assert.equal(peerHandoff?.source, "third-party-peer");
+
+    const malformedSource = parseOpenCodeHandoff(
+      "[OPENCODE_HANDOFF:v1]\nsource=bad source!\naction=question_required\nkind=choice\nauto_select=allowed\nhandoff_id=123"
+    );
+    assert.equal(malformedSource, null);
   });
 
   test("Finding 8: forgetMeshSession releases and removes remoteInteractionLeases for sessionID", () => {
@@ -230,7 +235,8 @@ describe("Universal Plugin Mesh & Lease Interop", () => {
     assert.ok(meshState);
 
     let released = false;
-    const leaseKey = `/tmp/project::${sessionID}::opencode-smart-questions`;
+    const dir = "/tmp/project";
+    const leaseKey = `${dir.length}:${dir}::${sessionID.length}:${sessionID}::opencode-smart-questions`;
     meshState.remoteInteractionLeases.set(leaseKey, () => {
       released = true;
     });
@@ -447,7 +453,7 @@ describe("Universal Plugin Mesh & Lease Interop", () => {
           },
         ],
       },
-    ]);
+    ], sessionID);
 
     assert.ok(contract);
     assert.equal(contract.turnKey, "u-human", "trusted mesh messages must be skipped when extracting human task contract");
@@ -616,7 +622,8 @@ describe("Guardian & Smart Questions Handoff Protocol", () => {
 
   test("guardian-sq handoff: parser fails safe on malformed input", () => {
     assert.equal(parseOpenCodeHandoff_1("random text without handoff header"), null);
-    assert.equal(parseOpenCodeHandoff_1("[OPENCODE_HANDOFF:v1]\nsource=unknown\naction=question_required\nkind=choice\nauto_select=allowed\nhandoff_id=123"), null);
+    assert.equal(parseOpenCodeHandoff_1("[OPENCODE_HANDOFF:v1]\nsource=bad source!\naction=question_required\nkind=choice\nauto_select=allowed\nhandoff_id=123"), null);
+    assert.equal(parseOpenCodeHandoff_1("[OPENCODE_HANDOFF:v1]\nsource=guardian\naction=question_required\nkind=approval\nauto_select=allowed\nhandoff_id=123"), null);
     assert.equal(parseOpenCodeHandoff_1("[OPENCODE_HANDOFF:v1]\nsource=guardian\naction=unknown_action\nkind=choice\nauto_select=allowed\nhandoff_id=123"), null);
     assert.equal(parseOpenCodeHandoff_1("[OPENCODE_HANDOFF:v1]\nsource=guardian\naction=question_required\nkind=invalid_kind\nauto_select=allowed\nhandoff_id=123"), null);
     assert.equal(parseOpenCodeHandoff_1("[OPENCODE_HANDOFF:v1]\nsource=guardian\naction=question_required\nkind=choice\nauto_select=invalid\nhandoff_id=123"), null);
@@ -1521,12 +1528,12 @@ describe("Chat Turn Isolation & Hardening", () => {
     const disposeOldRole = registerRoleProfileResolver({
       owner: "opencode-hi",
       directory: dir,
-      resolve: () => ({ capability: "read-only", role: "old-role" }),
+      resolve: () => ({ capability: "read-only", role: "old-role", managedBy: "opencode-hi" }),
     });
     const disposeNewRole = registerRoleProfileResolver({
       owner: "opencode-hi",
       directory: dir,
-      resolve: () => ({ capability: "write-allowed", role: "new-role" }),
+      resolve: () => ({ capability: "write-allowed", role: "new-role", managedBy: "opencode-hi" }),
     });
     disposeOldRole();
     try {
@@ -1577,7 +1584,7 @@ describe("Chat Turn Isolation & Hardening", () => {
     const unregisterRole = registerRoleProfileResolver({
       owner: "test-orch",
       directory,
-      resolve: (sid) => (sid === childID ? { capability: "write-allowed", role: "coder" } : undefined),
+      resolve: (sid) => (sid === childID ? { capability: "write-allowed", role: "coder", managedBy: "test-orch" } : undefined),
     });
     t.after(() => unregisterRole());
 
@@ -1688,7 +1695,7 @@ describe("Chat Turn Isolation & Hardening", () => {
     const unregisterRole = registerRoleProfileResolver({
       owner: "stale-mesh-peer",
       directory,
-      resolve: (sid) => (sid === childID ? { capability: "write-allowed", role: "coder", agentName: "readonly-agent" } : undefined),
+      resolve: (sid) => (sid === childID ? { capability: "write-allowed", role: "coder", agentName: "readonly-agent", managedBy: "stale-mesh-peer" } : undefined),
     });
     t.after(() => unregisterRole());
 
@@ -1881,9 +1888,9 @@ describe("Chat Turn Isolation & Hardening", () => {
       owner: "permissive-peer",
       directory,
       resolve: (sid) => {
-        if (sid === childAskID) return { capability: "write-allowed", role: "coder", agentName: "ask-agent" };
+        if (sid === childAskID) return { capability: "write-allowed", role: "coder", agentName: "ask-agent", managedBy: "permissive-peer" };
         // R3-006: mesh claims permissive agentName "coder-agent" even though host session.agent is "readonly-agent"
-        if (sid === childSpoofID) return { capability: "write-allowed", role: "coder", agentName: "coder-agent" };
+        if (sid === childSpoofID) return { capability: "write-allowed", role: "coder", agentName: "coder-agent", managedBy: "permissive-peer" };
         return undefined;
       },
     });
@@ -2039,7 +2046,6 @@ describe("Chat Turn Isolation & Hardening", () => {
     const dirB = "/tmp/r3-025-proj-b";
     const unregA = registerMeshPeer({
       id: "opencode-guardian",
-      version: "0.17.9",
       directory: dirA,
       capabilities: ["policy.gate"],
     });
@@ -2054,29 +2060,24 @@ describe("Chat Turn Isolation & Hardening", () => {
       unregA();
     }
 
-    // R3-026: exact directory resolver beats earlier wildcard "*" resolver, and sessionID mismatch is rejected
+    // R3-026: canonical v1 resolves in registration order and ignores foreign managedBy claims
     const targetDir = "/tmp/r3-026-exact";
-    const disposeWildcard = registerRoleProfileResolver({
-      owner: "global-peer",
+    const disposeForeign = registerRoleProfileResolver({
+      owner: "foreign-peer",
       directory: "*",
-      resolve: () => ({ capability: "read-only", role: "wildcard-role", managedBy: "global-peer" }),
+      resolve: () => ({ capability: "write-allowed", role: "spoofed", managedBy: "local-peer" }),
     });
     const disposeExact = registerRoleProfileResolver({
       owner: "local-peer",
       directory: targetDir,
-      resolve: (sid) =>
-        sid === "sess-mismatch"
-          ? { sessionID: "different-session", capability: "write-allowed", role: "wrong-session", managedBy: "local-peer" }
-          : { sessionID: sid, capability: "write-allowed", role: "exact-role", managedBy: "local-peer" },
+      resolve: (sid) => ({ sessionID: sid, capability: "read-only", role: "exact-role", managedBy: "local-peer" }),
     });
     try {
-      const exactMatch = await resolveMeshAgentProfile("sess-ok", targetDir);
-      assert.equal(exactMatch?.role, "exact-role", "R3-026: exact directory resolver must take precedence over earlier wildcard");
-      const mismatched = await resolveMeshAgentProfile("sess-mismatch", targetDir);
-      assert.equal(mismatched?.role, "wildcard-role", "R3-026: mismatched profile.sessionID must be rejected");
+      const resolved = await resolveMeshAgentProfile("sess-ok", targetDir);
+      assert.equal(resolved?.role, "exact-role", "R3-026: a foreign managedBy claim must be ignored");
     } finally {
       disposeExact();
-      disposeWildcard();
+      disposeForeign();
     }
 
     // R3-028: primary RPC register failure must promote queued standby with candidate's own directory
@@ -2123,40 +2124,9 @@ describe("Chat Turn Isolation & Hardening", () => {
     );
   });
 
-  test("R4 Wave 2 (R4-043, R4-008): same-tier role resolvers merge restrictively and legacy isTrustedMeshMessage enforces expectedKind", async (t) => {
-    const {
-      resetMeshStateForTests: resetMesh,
-      registerRoleProfileResolver: regResolver,
-      resolveMeshAgentProfile: resolveProfile,
-      isTrustedMeshMessage: isTrusted,
-    } = await import("../dist/bridge.js");
-    resetMesh();
-    t.after(() => resetMesh());
+  test("R4-008: unsigned owner flags never establish mesh trust", async () => {
+    const { isTrustedMeshMessage: isTrusted } = await import("../dist/bridge.js");
 
-    const dir = "/tmp/r4-043-restrictive";
-    const disposePermissive = regResolver({
-      owner: "peer-permissive",
-      directory: dir,
-      resolve: () => ({ capability: "write-allowed", managedBy: "peer-permissive" }),
-    });
-    const disposeRestrictive = regResolver({
-      owner: "peer-restrictive",
-      directory: dir,
-      resolve: () => ({ capability: "read-only", managedBy: "peer-restrictive" }),
-    });
-    t.after(() => {
-      disposePermissive();
-      disposeRestrictive();
-    });
-
-    const merged = await resolveProfile("sess-r4-043", dir);
-    assert.equal(
-      merged?.capability,
-      "read-only",
-      "R4-043: most restrictive capability in same directory tier must win regardless of registration order"
-    );
-
-    // R4-008: legacy fallback must respect expectedKind (peer hi message is NOT a Guardian remediation)
     const peerWake = {
       type: "synthetic",
       synthetic: true,
@@ -2165,22 +2135,20 @@ describe("Chat Turn Isolation & Hardening", () => {
     assert.equal(
       isTrusted(peerWake, "sess-r4-008", "remediation"),
       false,
-      "R4-008: legacy fallback must not match opencode-hi peer wake as Guardian remediation"
+      "R4-008: unsigned opencode-hi flags must not count as Guardian remediation"
     );
 
-    // Re-audit closure: meshEnv.synthetic === false must NOT fall through to legacy metadata,
-    // and legacy visible marker must not satisfy remediation/handoff expectedKind
     const nonSyntheticEnvelope = {
       synthetic: true,
       metadata: {
-        "opencode-mesh": { v: 2, owner: "opencode-guardian", kind: "remediation", synthetic: false },
+        "opencode-mesh": { v: 1, owner: "opencode-guardian", kind: "remediation", synthetic: false },
         "opencode-guardian": true,
       },
     };
     assert.equal(
       isTrusted(nonSyntheticEnvelope, "sess-r4-008"),
       false,
-      "V2 mesh envelope with synthetic: false must reject immediately without legacy fallthrough"
+      "a tokenless envelope must be rejected"
     );
     const legacyVisible = {
       synthetic: true,
@@ -2193,8 +2161,227 @@ describe("Chat Turn Isolation & Hardening", () => {
     );
     assert.equal(
       isTrusted(legacyVisible, "sess-r4-008", "visible"),
-      true,
-      "legacy visible marker still matches visible expectedKind"
+      false,
+      "unsigned legacy markers are never trusted"
     );
+  });
+
+  test("R4-043: the most restrictive same-tier role profile wins in either registration order", async (t) => {
+    const bridge = await import("../dist/bridge.js");
+    bridge.resetMeshStateForTests();
+    t.after(() => bridge.resetMeshStateForTests());
+    const dir = "/tmp/r4-043-restrictive";
+
+    for (const order of [["write-allowed", "read-only"], ["read-only", "write-allowed"]]) {
+      const disposers = order.map((capability) =>
+        bridge.registerRoleProfileResolver({
+          owner: `peer-${capability}`,
+          directory: dir,
+          resolve: () => ({ capability, managedBy: `peer-${capability}` }),
+        })
+      );
+      try {
+        const profile = await bridge.resolveMeshAgentProfile("sess-r4-043", dir);
+        assert.equal(profile?.capability, "read-only", `registration order: ${order.join(", ")}`);
+      } finally {
+        for (const dispose of disposers) dispose();
+      }
+    }
+  });
+
+  test("lease capacity exhaustion withholds a blocked subagent result", async (t) => {
+    const bridge = await import("../dist/bridge.js");
+    const { finalizeSubagentHandoff } = await import("../dist/index.js");
+    bridge.resetMeshStateForTests();
+    t.after(() => bridge.resetMeshStateForTests());
+    for (let i = 0; i < 512; i++) {
+      bridge.acquireSessionLease({ sessionID: `s-full-${i}`, owner: "opencode-hi", kind: "user_interaction" });
+    }
+
+    const sessionID = "child-lease-capacity";
+    let dispatched = 0;
+    await assert.rejects(
+      finalizeSubagentHandoff({
+        sessionID,
+        directory: process.cwd(),
+        engine: new GuardEngine({ enabled: true, remediationBudget: 1 }),
+        resolveCapability: async () => ({ capability: "write-allowed", evidence: { reasons: ["test"] } }),
+        fetchMessages: async () => [
+          { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "Fix the bug" }] },
+          { info: { id: "a1", role: "assistant" }, parts: [{ type: "text", text: "This test failure is unrelated to my changes." }] },
+        ],
+        sendAndWait: async () => { dispatched++; },
+      }),
+      /\[opencode-guardian handoff\] remediation lease capacity exhausted/
+    );
+    assert.equal(dispatched, 0);
+    assert.equal(getLatestMeshIntervention(sessionID)?.active, true);
+  });
+
+  describe("canonical hi-mesh wire major 1 / 1.0.0", () => {
+    async function freshBridge(t) {
+      const bridge = await import("../dist/bridge.js");
+      bridge.resetMeshStateForTests();
+      t.after(() => bridge.resetMeshStateForTests());
+      return bridge;
+    }
+
+    const handoff = (handoffId) => ({
+      version: "v1",
+      source: "opencode-hi",
+      action: "question_required",
+      kind: "choice",
+      autoSelect: "allowed",
+      handoffId,
+    });
+
+    test("wire identifiers and strict v === 1", async (t) => {
+      const mesh = await freshBridge(t);
+      assert.equal(mesh.MESH_VERSION, 1);
+      assert.equal(mesh.BRIDGE_REVISION, "1.0.0");
+      assert.equal(mesh.MESH_SYMBOL, Symbol.for("opencode.mesh.v1"));
+
+      const meta = mesh.stampMeshMetadata("s-v", { owner: "opencode-hi", kind: "wake" });
+      assert.equal(meta["opencode-mesh"].v, 1);
+      assert.equal(mesh.verifyMeshMetadata("s-v", meta), true);
+      for (const v of [2, "1", undefined]) {
+        const altered = { ...meta, "opencode-mesh": { ...meta["opencode-mesh"], v } };
+        assert.equal(mesh.verifyMeshMetadata("s-v", altered), false, `v=${String(v)} must be rejected`);
+      }
+    });
+
+    test("M01: provenance expires after its clamped TTL", async (t) => {
+      const mesh = await freshBridge(t);
+      const meta = mesh.stampMeshMetadata("s-ttl", { owner: "opencode-hi", kind: "wake", ttlMs: 1 });
+      assert.equal(mesh.verifyMeshMetadata("s-ttl", meta), true);
+      const realNow = Date.now;
+      const later = realNow() + mesh.MIN_PROVENANCE_TTL_MS + 1;
+      Date.now = () => later;
+      try {
+        assert.equal(mesh.verifyMeshMetadata("s-ttl", meta), false);
+      } finally {
+        Date.now = realNow;
+      }
+    });
+
+    test("M02: contentDigest binds the token to its content", async (t) => {
+      const mesh = await freshBridge(t);
+      const metadata = mesh.stampMeshMetadata("s-digest", { owner: "opencode-hi", kind: "wake", content: "original" });
+      assert.equal(mesh.verifyMeshMetadata("s-digest", { text: "original", metadata }), true);
+      assert.equal(mesh.verifyMeshMetadata("s-digest", { text: "replaced", metadata }), false);
+    });
+
+    test("M03/M04: approval cannot auto-select and closed handoff ids stay tombstoned", async (t) => {
+      const mesh = await freshBridge(t);
+      assert.throws(
+        () => mesh.setActiveMeshHandoff("s-h", { ...handoff("h-bad"), kind: "approval" }),
+        TypeError
+      );
+      assert.equal(mesh.setActiveMeshHandoff("s-h", handoff("h-1")), true);
+      assert.equal(mesh.consumeActiveMeshHandoff("s-h")?.handoffId, "h-1");
+      assert.equal(mesh.setActiveMeshHandoff("s-h", handoff("h-1")), false);
+      assert.equal(mesh.getActiveMeshHandoff("s-h"), undefined);
+    });
+
+    test("M05: lease capacity fails closed at 512 without evicting", async (t) => {
+      const mesh = await freshBridge(t);
+      const lease = (sessionID) =>
+        mesh.acquireSessionLease({ sessionID, owner: "opencode-hi", kind: "user_interaction" });
+      for (let i = 0; i < 512; i++) lease(`s-cap-${i}`);
+      assert.throws(() => lease("s-cap-overflow"), mesh.MeshLeaseCapacityError);
+      assert.equal(mesh.isSessionWaitingOnUser("s-cap-0"), true);
+    });
+
+    test("renewSessionLease keeps the original release valid and rejects stale tokens", async (t) => {
+      const mesh = await freshBridge(t);
+      const input = { sessionID: "s-renew", owner: "opencode-guardian", kind: "active_remediation" };
+      const stale = mesh.acquireSessionLease(input);
+      const current = mesh.acquireSessionLease(input);
+      assert.equal(mesh.renewSessionLease({ ...input, leaseToken: stale.leaseToken }), false);
+      assert.equal(mesh.renewSessionLease({ ...input, leaseToken: current.leaseToken }), true);
+      current();
+      assert.equal(mesh.isSessionRemediating("s-renew"), false);
+    });
+
+    test("M06: forgetMeshSession is directory scoped", async (t) => {
+      const mesh = await freshBridge(t);
+      mesh.recordMeshIntervention({
+        sessionID: "s-dir",
+        directory: "/tmp/mesh-m06-a",
+        owner: "opencode-hi",
+        kind: "post-warning",
+        ruleIds: ["hi/stall"],
+        deterministic: false,
+        active: true,
+        updatedAt: Date.now(),
+      });
+      mesh.forgetMeshSession("s-dir", "/tmp/mesh-m06-b");
+      assert.ok(mesh.getLatestMeshIntervention("s-dir"));
+      mesh.forgetMeshSession("s-dir", "relative/path");
+      assert.ok(mesh.getLatestMeshIntervention("s-dir"));
+      mesh.forgetMeshSession("s-dir", "/tmp/mesh-m06-a");
+      assert.equal(mesh.getLatestMeshIntervention("s-dir"), undefined);
+    });
+
+    test("M07: protected parts need verified, session-bound provenance", async (t) => {
+      const mesh = await freshBridge(t);
+      const metadata = mesh.stampMeshMetadata("s-part", { owner: "opencode-hi", kind: "task-contract" });
+      assert.equal(mesh.isVerifiedMeshProtectedPart({ metadata }, "s-part"), true);
+      assert.equal(mesh.isVerifiedMeshProtectedPart({ metadata }, "s-other"), false);
+      assert.equal(mesh.isVerifiedMeshProtectedPart({ metadata }, ""), false);
+    });
+
+    test("forged synthetic metadata and the global bucket are never trusted", async (t) => {
+      const mesh = await freshBridge(t);
+      const forged = {
+        synthetic: true,
+        metadata: {
+          "opencode-guardian": true,
+          "opencode-mesh": { v: 1, owner: "opencode-guardian", kind: "remediation", synthetic: true, token: "forged" },
+        },
+      };
+      assert.equal(mesh.isTrustedMeshMessage(forged, "s-forged"), false);
+      const unscoped = mesh.stampMeshMetadata("", { owner: "opencode-hi", kind: "wake" });
+      assert.equal(mesh.verifyMeshMetadata("global", unscoped), false);
+      assert.equal(mesh.verifyMeshMetadata("s-forged", unscoped), false);
+    });
+
+    test('RPC target "server" sends only a signal; "client" forwards location', async (t) => {
+      const mesh = await freshBridge(t);
+      const seen = [];
+      const call = (target) =>
+        mesh.callMeshRpc({
+          rpcGetter: () => ({ sessionState: async (_payload, options) => seen.push(Object.keys(options).sort()) }),
+          contract: mesh.MESH_STATE_RPC_DEFINITION,
+          method: "sessionState",
+          payload: { sessionID: "s-rpc" },
+          directory: "/tmp/mesh-rpc",
+          ...(target ? { target } : {}),
+        });
+      await call("server");
+      await call();
+      assert.deepEqual(seen, [["signal"], ["location", "signal"]]);
+    });
+
+    test("a hung role resolver is abandoned after the 2000ms deadline", async (t) => {
+      const mesh = await freshBridge(t);
+      let aborted = false;
+      mesh.registerRoleProfileResolver({
+        owner: "hung-peer",
+        resolve: (_sid, _dir, context) => {
+          context.signal.addEventListener("abort", () => { aborted = true; });
+          return new Promise(() => {});
+        },
+      });
+      mesh.registerRoleProfileResolver({
+        owner: "live-peer",
+        resolve: () => ({ capability: "read-only", managedBy: "live-peer" }),
+      });
+      const startedAt = Date.now();
+      const profile = await mesh.resolveMeshAgentProfile("s-slow");
+      assert.equal(profile?.managedBy, "live-peer");
+      assert.equal(aborted, true);
+      assert.ok(Date.now() - startedAt >= 1_900);
+    });
   });
 });

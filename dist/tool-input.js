@@ -5,7 +5,7 @@
 export const KNOWN_SHELL_TOOLS = new Set([
     "bash", "sh", "zsh", "shell", "terminal", "exec", "shell_exec",
     "execute_command", "command", "run_command", "run_shell_command",
-    "run_terminal_cmd", "powershell", "pwsh", "cmd", "privileged_shell_exec",
+    "run_terminal_cmd", "powershell", "pwsh", "cmd", "privileged_shell_exec", "exec_command",
 ]);
 /**
  * Canonical provider-agnostic read-only tool action names shared across
@@ -26,12 +26,87 @@ export function isKnownReadOnlyTool(toolName) {
     const last = extractToolAction(normalized);
     return KNOWN_READ_ONLY_TOOLS.has(normalized) || KNOWN_READ_ONLY_TOOLS.has(last);
 }
+/** Actions recognized behind an OpenCode V2 `<server>_<action>` MCP tool name, longest first. */
+const SERVER_PREFIXED_ACTIONS = [
+    "privileged_shell_exec", "replace_file_content", "str_replace_editor",
+    "run_shell_command", "run_terminal_cmd", "execute_command", "exec_command",
+    "process_start", "write_to_file", "run_command", "file_mutate", "file_editor",
+    "replace_file", "create_file", "delete_file", "apply_patch", "shell_exec",
+    "powershell", "write_file", "patch_file", "multi_edit", "file_write",
+    "edit_file", "save_file", "file_edit", "multiedit", "terminal",
+    "shell", "bash", "pwsh",
+];
+/** Short suffixes that are ordinary words; only the input shape shows they run code or write files. */
+const AMBIGUOUS_SHELL_ACTIONS = ["command", "exec", "cmd", "zsh", "sh"];
+const AMBIGUOUS_FILE_ACTIONS = ["write", "patch", "edit"];
+const FILE_PREFIXED_ACTIONS = new Set([
+    "replace_file_content", "str_replace_editor", "write_to_file", "file_mutate", "file_editor",
+    "replace_file", "create_file", "delete_file", "apply_patch", "write_file", "patch_file",
+    "multi_edit", "file_write", "edit_file", "save_file", "file_edit", "multiedit",
+]);
+/** `get_shell`, `kill_bash` and similar manage or inspect a shell; they take no command. */
+const SHELL_MANAGEMENT_PREFIX = /^(?:get|list|read|kill|stop|check|show|search|find|describe|close|status|wait|view|log|is|has)(?:_|$)|_(?:get|list|read|kill|stop|check|show|search|find|describe|close|status|wait|view|log|is|has)$/;
+const SHELL_INPUT_KEYS = ["command", "cmd", "script"];
+function hasShellInput(input, keys) {
+    if (!input || typeof input !== "object")
+        return false;
+    return keys.some((key) => input[key] !== undefined);
+}
+function hasFileMutationInput(input, action) {
+    if (!input || typeof input !== "object")
+        return false;
+    const record = input;
+    const isString = (key) => typeof record[key] === "string";
+    if (action === "patch" && (isString("patch") || isString("patchText")))
+        return true;
+    return ["path", "filePath", "targetFile", "TargetFile", "file"].some(isString) &&
+        (Array.isArray(record.edits) || [...FILE_WRITE_ALL_KEYS, "patch", "patchText"].some(isString));
+}
+function isCanonicalAction(name) {
+    return KNOWN_SHELL_TOOLS.has(name) || SERVER_PREFIXED_ACTIONS.includes(name);
+}
+/** With `anyInput`, returns the action the name could denote before its arguments are known. */
+function stripServerPrefix(name, input, anyInput) {
+    if (isCanonicalAction(name))
+        return name;
+    for (const action of [...SERVER_PREFIXED_ACTIONS, ...AMBIGUOUS_SHELL_ACTIONS, ...AMBIGUOUS_FILE_ACTIONS]) {
+        if (!name.endsWith(`_${action}`))
+            continue;
+        const server = name.slice(0, -(action.length + 1));
+        if (!server)
+            return name;
+        if (anyInput)
+            return action;
+        if (AMBIGUOUS_FILE_ACTIONS.includes(action)) {
+            return hasFileMutationInput(input, action) ? action : name;
+        }
+        if (FILE_PREFIXED_ACTIONS.has(action))
+            return action;
+        const keys = action === "process_start" || AMBIGUOUS_SHELL_ACTIONS.includes(action)
+            ? [...SHELL_INPUT_KEYS, "executable"]
+            : SHELL_INPUT_KEYS;
+        if (hasShellInput(input, keys))
+            return action;
+        if (AMBIGUOUS_SHELL_ACTIONS.includes(action))
+            return name;
+        return SHELL_MANAGEMENT_PREFIX.test(server) ? name : action;
+    }
+    return name;
+}
 /**
  * Extracts the provider-agnostic action name from built-in, dotted/colon/slash-namespaced,
- * or MCP-prefixed tool identifiers (e.g. `mcp__<provider>__<action>`, `mcp.<provider>.<action>`).
- * Never hardcodes or depends on any third-party MCP provider name.
+ * or MCP tool identifiers (e.g. `mcp__<provider>__<action>`, `mcp.<provider>.<action>`,
+ * `<provider>_<action>`). Never hardcodes or depends on any third-party MCP provider name.
+ * Pass the tool input so short suffixes (`exec`, `write`, ...) can be classified by shape.
  */
-export function extractToolAction(tool) {
+export function extractToolAction(tool, input) {
+    return stripServerPrefix(extractNamespacedAction(tool), input, false);
+}
+/** Name-only gate: every action the tool may turn out to be once its input is inspected. */
+export function extractPotentialToolAction(tool) {
+    return stripServerPrefix(extractNamespacedAction(tool), undefined, true);
+}
+function extractNamespacedAction(tool) {
     const normalized = tool.toLowerCase().trim();
     if (!normalized)
         return "";

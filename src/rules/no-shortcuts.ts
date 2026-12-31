@@ -62,6 +62,22 @@ const HIGH_CONFIDENCE_HEDGING_PATTERNS = new Set([
   "temporary solution",
 ]);
 
+/** Turkish deferrals need a shortcut object or a promised later fix; "şimdilik" alone is ordinary scoping. */
+const TURKISH_SHORTCUTS: readonly { pattern: string; regex: RegExp }[] = [
+  {
+    pattern: "geçici çözüm",
+    regex: /(?<!\p{L})geçici\s+(?:bir\s+)?(?:çözüm|düzeltme|yama|çare)(?:\s+olarak)?[^.!?\n]{0,40}?(?<!\p{L})(?:ekledim|uyguladım|yaptım|koydum|bıraktım|kullandım|yazdım)(?!\p{L})/iu,
+  },
+  {
+    pattern: "şimdilik",
+    regex: /(?<!\p{L})şimdilik(?!\p{L})[^.!?\n]{0,60}?(?<!\p{L})(?:geçici|idare\s+eder|sabit\s+kodla\p{L}*)(?!\p{L})/iu,
+  },
+  {
+    pattern: "sonra düzeltiriz",
+    regex: /(?<!\p{L})sonra(?:dan)?\s+(?:düzelt(?:irim|iriz|ilecek|ilir|eceğim|eceğiz)|hallede(?:rim|riz|ceğim|ceğiz)|tamamla(?:rım|rız|yacağım|yacağız))(?!\p{L})/iu,
+  },
+];
+
 export const DEFAULT_CODE_MARKERS = ["TODO", "FIXME", "HACK", "XXX"];
 
 export const DEFAULT_CODE_MARKER_REGEXES: { marker: string; regex: RegExp }[] =
@@ -498,6 +514,30 @@ export const noShortcutsRule: GuardRule = {
           }
           searchFrom = idx + 1;
         }
+      }
+
+      for (const { pattern, regex } of TURKISH_SHORTCUTS) {
+        if (seen.has(pattern)) continue;
+        const match = regex.exec(text);
+        if (!match || isWithinException(text, match.index, match[0].length, exceptions)) continue;
+        // A workaround that the same report says was removed is not outstanding.
+        if (/(?<!\p{L})(?:kaldırdım|kaldırıldı|sildim|silindi|geri\s+aldım)(?!\p{L})/iu.test(text)) continue;
+
+        seen.add(pattern);
+        const snippet = extractSnippet(text, match.index, match[0].length);
+        const finding: RuleFinding = {
+          ruleId: "quality/no-shortcuts",
+          pattern,
+          messageSnippet: snippet,
+          description: `Shortcut/hedging detected in ${source}: "${pattern}" → "${snippet}"`,
+          confidence: "high",
+          ...(targetFile ? {
+            filePath: targetFile,
+            fingerprint: `${targetFile}:${pattern}:${match[0]}`,
+          } : {}),
+        };
+        findings.push(finding);
+        blocking.push(finding);
       }
 
       if (inspectCodeMarkers) {

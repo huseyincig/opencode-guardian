@@ -3,13 +3,13 @@
 [![npm version](https://img.shields.io/npm/v/opencode-guardian?color=cb3837&logo=npm&logoColor=white)](https://www.npmjs.com/package/opencode-guardian)
 [![npm downloads](https://img.shields.io/npm/dm/opencode-guardian?color=blue&logo=npm&logoColor=white)](https://www.npmjs.com/package/opencode-guardian)
 [![OpenCode: V2 (>=2.3.0)](https://img.shields.io/badge/OpenCode-V2%20(%3E%3D2.3.0)-10b981?logo=terminal&logoColor=white)](https://opencode.ai)
-[![V2 host baseline](https://img.shields.io/badge/Host%20baseline-v2.4.1%20verified-10b981?logo=checkmarx&logoColor=white)](docs/acceptance-v2.md)
-[![Tests: 894/894 Passing](https://img.shields.io/badge/Tests-894%2F894%20Passing-339933?logo=githubactions&logoColor=white)](docs/discipline-coverage.md)
+[![V2 host baseline](https://img.shields.io/badge/Host%20baseline-v2.7.0%20verified-10b981?logo=checkmarx&logoColor=white)](docs/acceptance-v2.md)
+[![Tests: 1027/1027 Passing](https://img.shields.io/badge/Tests-1027%2F1027%20Passing-339933?logo=githubactions&logoColor=white)](docs/verification-report.md)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D22.0.0-339933?logo=nodedotjs&logoColor=white)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6?logo=typescript&logoColor=white)](tsconfig.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-[Installation](#installation) · [Rules](#the-13-guardrail-rules) · [Secret Protection](#-multi-layer-secret-protection--post-execution-redaction) · [Configuration](#configuration-opencode-guardianjson) · [TUI Interface](#tui-sidebar-interface) · [Architecture](#architecture--turn-lifecycle) · [Smart Questions Coordination](#-smart-questions-coordination-protocol) · [Verification](#verification--live-acceptance)
+[Installation](#installation) · [Rules](#the-13-guardrail-rules) · [Secret Protection](#-multi-layer-secret-protection--post-execution-redaction) · [Configuration](#configuration-opencode-guardianjson) · [TUI Interface](#tui-sidebar-interface) · [Desktop GUI](#-desktop-gui-sidebar) · [Architecture](#architecture--turn-lifecycle) · [Smart Questions Coordination](#-smart-questions-coordination-protocol) · [Verification](#verification--live-acceptance)
 
 A high-performance, deterministic quality, safety, and verification plugin for **OpenCode** AI coding agents.
 
@@ -21,27 +21,31 @@ OpenCode Guardian continuously supervises agent turns: redacting sensitive tool 
 
 ![Automated and host acceptance results](docs/assets/verification-overview.svg)
 
-> Guardian **v0.19.0** was verified on **30 November 2026** against live **OpenCode V2** (`v2.4.1–v2.4.3`) on Node **26.13.1** and Bun **1.4.4**.
+> Guardian **v0.20.0** was verified on **31 December 2026** against **OpenCode `v2.7.0`** on Node **26.15.1** and Bun **1.5.0**.
 
-- **Current Automated Verification:** **894 / 894** unit, security, adversarial bypass, mesh interoperability, project scope isolation, toast notification, and regression tests passing across 26 test files (`80` suites).
-- **Sandbox Scenarios:** **21 / 21** end-to-end multi-turn agent failure, combined multi-rule batching, and recovery scenarios verified.
-- **Live V2 Host Acceptance:** **10 / 10** real-host checks verified (packed `.tgz` in Node 26.13.1 + Bun 1.4.4, full V2.4.1+ server hooks + `./rpc` + TUI slots/commands, and live `opencode` CLI host) across all 13 rules, preflight, secret redaction, and multi-rule batching.
-- **Static Analysis:** standard and strict TypeScript gates pass (`--strict --exactOptionalPropertyTypes`); Oxlint reports **0 warnings / 0 errors** across 76 files.
+- **Automated Verification:** **1027 / 1027** tests passing across `91` suites, 0 failed or skipped.
+- **Sandbox Scenarios:** smoke test passed and **21 / 21** end-to-end failure and recovery scenarios verified.
+- **13-Discipline Accuracy Suite (synthetic):** 133 Part A scenarios; recall 100.00% (TP 68 / FN 0), false-positive rate 0.00% (TN 73 / FP 0), code/Markdown byte integrity 25/25, secret redaction 96/96, 0 spurious loops, lifecycle 20/20. These measure this corpus only, not real-world accuracy.
+- **Live Host Acceptance:** the packed `.tgz` (including `./gui-experimental`) passed on Node 26.15.1 and Bun 1.5.0 and loaded in a real `opencode v2.7.0` server.
+- **Native Desktop visual check:** Ubuntu 26.04.1 LTS (EN) passed, Windows 11 Pro (TR) passed, macOS 15.7.9 **blocked** (Screen Recording and Accessibility permissions not granted to Terminal.app).
+- **Static & Supply Chain:** strict and GUI typechecks pass; Oxlint reports **0 warnings / 0 errors** across 82 files; production and development dependency audits report 0 vulnerabilities.
 - **Low-I/O & Zero-Pollution Telemetry Architecture:** Default `violations` mode eliminates 90–95% of disk syscalls while tracking live in-memory inspection and secret-redaction counters, caching directory verification and nanosecond file stats (`statusFileCache`), bounding logs to 512 KiB, and isolating per-project audit logs in `~/.local/state/opencode-guardian/projects/<projectHash>/guardian-events.jsonl` (or `$XDG_STATE_HOME/opencode-guardian/...`) without polluting project `.opencode/` directories.
 
 Read the comprehensive [V2 Acceptance Report](docs/acceptance-v2.md) and [Verification and Acceptance Report](docs/verification-report.md) for reproduction steps, methodology, and full test matrices.
 
-See the [0.19.0 release notes](CHANGELOG.md) for the removal of `task/completion-gate` and natural-language `iterativeReview` loops (with backwards-compatible config handling), hardened ephemeral `.tmp/` & `/tmp/opencode/` scratch hygiene, heredoc-aware `no-silent-failure`, and zero-entropy synthetic unit-test fixture separation in `security/no-secrets`.
+See the [0.20.0 release notes](CHANGELOG.md) for the native Desktop sidebar, live configuration and update RPCs, the vendored `hi-mesh` build, secret-detection precision fixes and OpenCode `v2.7.0` hardening.
 
 ## ✨ Key Highlights
 
-- **Pure OpenCode V2 Architecture:** Built natively for **OpenCode V2** (`@opencode/plugin >=2.3.0`) with dedicated `.` (server), `./tui` (OpenTUI/Solid), and `./rpc` (typed intervention RPC) exports.
+- **Pure OpenCode V2 Architecture:** Built natively for **OpenCode V2** (`@opencode/plugin >=2.3.0`) with dedicated `.` (server), `./tui` (OpenTUI/Solid), `./rpc` (typed intervention RPC), and `./gui-experimental` (Desktop sidebar) exports.
+- **Native Desktop Sidebar:** A right-panel view in OpenCode Desktop with rule policies, protection controls, recent activity, and an in-panel update button.
+- **Code Mode & MCP Coverage:** Inspects `<server>_<tool>` MCP tools and shell `args[]`, tracks `persistent: true` shells, and does not treat truncated Code Mode results as exit code 0.
 - **Compact TUI Sidebar & Auto-Expiring Conversation Banner:** A compact two-column status widget (`sidebar.content`) that expands to show Guardian diagnostics with a single click, paired with an inline conversation banner (`session.composer.top`) that auto-expires after its toast TTL (`4s` warnings / `5s` errors), clears immediately on new user prompts, and supports click-to-dismiss.
 - **In-App Update Indicator:** Shows a green `(↑)` header icon and places `Update available` first in the sidebar when npm reports a newer release.
 - **Guardian Commands:** Ctrl+P and slash commands display detailed status, activity, diagnostics, rules, configuration and version; confirmed statistics reset preserves audit history.
 - **Isolated Per-Project Audit Log (Zero Repository Pollution):** Stores safe event codes, reasons and intervention outcomes in `~/.local/state/opencode-guardian/projects/<projectHash>/guardian-events.jsonl` with `0600` POSIX permissions, a default 512 KiB limit (configurable via `telemetry.maxBytes`) and one rotated archive. Never writes files into `<project>/.opencode/` and never stores prompt or command text.
 - **Local vs. Global Scope Isolation:** Project-local installations strictly supervise only their own project directory (and subdirectories), never interfering with unrelated workspaces sharing an OpenCode background server. Global installations supervise all opened projects while respecting per-project overrides.
-- **Universal V2 Plugin Mesh Bridge (`src/bridge.ts`):** Zero-dependency N-way interoperability with **[OpenCode Hi](https://github.com/huseyincig/opencode-hi)**, **[OpenCode Smart Questions](https://github.com/huseyincig/opencode-smart-questions)**, and sibling V2 plugins via cryptographic session provenance tokens, coordinated session leases (`user_interaction`, `active_remediation`, `orchestration_dispatch`), deterministic intervention records, role capability resolution, and `opencode-mesh.state` RPC.
+- **Universal V2 Plugin Mesh Bridge (`src/bridge.ts`):** Zero-dependency N-way interoperability with **[OpenCode Hi](https://github.com/huseyincig/opencode-hi)**, **[OpenCode Smart Questions](https://github.com/huseyincig/opencode-smart-questions)**, and sibling V2 plugins using the vendored, SHA-256-verified `hi-mesh` wire major 1 build (`vendor/hi-mesh/`), with cryptographic session provenance tokens, coordinated session leases (`user_interaction`, `active_remediation`, `orchestration_dispatch`), deterministic intervention records, role capability resolution, and `opencode-mesh.state` RPC.
 - **V2 Session & Fork Isolation:** Native `session.deleted`, `session.moved`, and new human prompts (including attachment-only messages) cancel stale `idleQueue` work; `session.fork` / `session.forked` are treated as independent root sessions.
 - **Error Redaction:** Nested Error metadata, non-enumerable causes and aggregate errors are sanitized; executable serialization callbacks are removed and reserved JSON fields remain safe own properties.
 - **Evidence-Based Verification Correlation:** Analyzes explicit verification requests and prohibitions across 13 languages for `integrity/no-unverified-claims` and enforces explicit research-only / instruction-fidelity boundaries. When the host provides a tool-after observation, SHA-256 evidence is tied to the observed file contents.
@@ -58,7 +62,7 @@ See the [0.19.0 release notes](CHANGELOG.md) for the removal of `task/completion
 OpenCode Guardian supports **Global**, **Project-Local**, **Local `.opencode/plugins/` Loader / Symlink**, **Local Development (`file://`)**, and **Remote TUI Client (`cli.json`)** installation modes on OpenCode V2 (`>=2.3.0`).
 
 > [!IMPORTANT]
-> OpenCode V2 automatically discovers `./tui` and `./rpc` from `package.json` `exports` when loading `opencode-guardian` — do **not** duplicate `"opencode-guardian/tui"` in `opencode.json`.
+> OpenCode V2 automatically discovers `./tui`, `./rpc`, and (in Desktop) `./gui-experimental` from `package.json` `exports` when loading `opencode-guardian` — do **not** duplicate `"opencode-guardian/tui"` in `opencode.json`.
 
 ### 1. Global Installation (All Projects — Recommended for Workstations)
 
@@ -90,7 +94,8 @@ To enable Guardian **only** for a specific repository, add `opencode-guardian@la
 }
 ```
 
-- **Strict Project Scope Isolation:** When installed locally in a project, Guardian scopes all hooks, stream watchers, preflight checks, and idle inspections strictly to that project's directory (and its subdirectories). It will **never** interfere with other projects running on the same shared OpenCode background server.
+- **Strict Project Scope Isolation:** When installed locally in a project, Guardian scopes all hooks, stream watchers, preflight checks, and idle inspections to that project's directory (and its subdirectories), and to other directories that carry their own Guardian configuration or install.
+- **Global settings do not widen scope:** Since v0.20.0, a standalone global `opencode-guardian.json` does not turn a project-local install into a global one. Global scope comes from the global plugin directories or the global `opencode.json(c)` (the legacy `opencode-guard.json` marker is still honored).
 
 ### 3. `.opencode/plugins/` Local Wrapper / Symlink Installation (Monorepo & Air-Gapped)
 
@@ -176,7 +181,7 @@ In OpenCode V2, terminal UI widgets are automatically discovered from the packag
 ### 🔽 Collapsed View (Default)
 
 ```text
-▶ Guardian                 v0.19.0
+▶ Guardian                 v0.20.0
 Status                       ● Active
 Interventions                 0w · 0r
 ```
@@ -190,7 +195,7 @@ Interventions                 0w · 0r
 Clicking the `▶ Guardian` header expands the widget:
 
 ```text
-▼ Guardian                 v0.19.0
+▼ Guardian                 v0.20.0
 Preflight                  ○ disabled
 Inspected                           0
 Blocked                             0
@@ -223,6 +228,30 @@ When Guardian's TUI component is loaded, its commands appear under **Guardian** 
 In OpenCode V2, the general `/guardian <command>` dispatcher is also available (e.g. `/guardian status`, `/guardian rules`).
 
 Reset appends a local `statistics-reset` event rather than wiping the audit log (normal bounded rotation still applies); it does not disable protection, change rules or undo previous findings.
+
+---
+
+## 🪟 Desktop GUI Sidebar
+
+The `./gui-experimental` export adds a **Guardian** right panel to OpenCode Desktop (Rune contract `1.23`, `server-rpc` capability only), opened from a button in the session header. It is localized in English and Turkish and uses OpenCode's experimental GUI plugin surface. The terminal TUI is separate and unchanged.
+
+The panel shows protection status, the mesh peers, counters with remediation outcomes, the 13 rules, and recent activity (up to 12 entries, with consecutive `runtime-started` entries grouped and an `All / Violations` filter).
+
+- **Rules:** `Block` / `Warn` / `Off` policy badges (TR: `Engelle` / `Uyar` / `Kapalı`), a tooltip per rule, `All / Custom / Hits` filters, and **Edit / Save / Cancel / Defaults** editing. Red marks actual recent hits.
+- **Controls (global, across projects):** secret redaction, preflight (`Disabled / Critical / Strict`), remediation budget (`0 / 1 / 2`), telemetry (`Violations / All / Off`), and restore defaults. Turning off redaction or preflight, and restoring defaults, asks for confirmation.
+- **Update:** when a newer npm release exists, the header shows an **Update** button. After confirmation, Guardian runs `opencode plugin update` with a filtered environment. Pinned versions are not changed, and source checkouts show no button. Reload OpenCode afterwards.
+
+### Panel RPCs
+
+The panel uses the `./rpc` contract (`opencode-guardian.intervention`):
+
+| Method | Purpose |
+| :--- | :--- |
+| `snapshot` | Read effective settings, counters, rules, activity, mesh and update status |
+| `configure` | Apply rule severities, redaction, preflight, budget (`0`–`5`), telemetry, or `resetDefaults` |
+| `update` | Run the confirmed self-update (`confirm: true` required) |
+
+`configure` writes the global `opencode-guardian.json` atomically with `0600` permissions and preserves unrelated keys. It refuses symlinked files, unknown or prototype-named rule IDs, `.opencode` paths, and targets outside Guardian's scope. It is also refused for project-local installs under `.opencode/plugins/` or `.opencode/node_modules/`. Note that this check does not cover an install declared only in `<project>/opencode.json`. The response lists settings that project, plugin or environment layers still override (`overridden`) and whether a reload is needed (`restartRequired`).
 
 ---
 
@@ -485,7 +514,7 @@ flowchart TD
     Outcome -->|Evidence insufficient| Unverified[remediation-unverified]
 ```
 
-The diagram illustrates the **v0.19.0** pure OpenCode V2 (`>=2.3.0`) runtime, wired via `setup(ctx)` hooks (`session.hook("prompt")`, `session.hook("context")`, `session.hook("experimental.idle")`, `tool.hook("execute.before")`, `tool.hook("execute.after")`, `shell.hook("create.before")`, `stream.hook`, `event.subscribe`), typed `./rpc` intervention endpoints (`opencode-guardian/rpc`), `opencode-mesh.state` RPC (`src/bridge.ts`), and `session.fork` / `session.forked` root-session isolation. Strict preflight is **opt-in** and evaluates recognized or configured tools and shell creations; an out-of-scope tool is still governed by host permissions. Tool-after observations and SHA-256 file snapshots are captured **when the host supplies supported evidence**. Supported whole-file writes also use before/after observations for advisory content-loss detection; missing before hooks cannot reconstruct old file content. After a remediation, only supported, observable follow-up evidence can establish `remediation-verified`.
+The diagram illustrates the **v0.20.0** pure OpenCode V2 (`>=2.3.0`) runtime, wired via `setup(ctx)` hooks (`session.hook("prompt")`, `session.hook("context")`, `session.hook("experimental.idle")`, `tool.hook("execute.before")`, `tool.hook("execute.after")`, `shell.hook("create.before")`, `stream.hook`, `event.subscribe`), typed `./rpc` intervention endpoints (`opencode-guardian/rpc`), `opencode-mesh.state` RPC (`src/bridge.ts`), and `session.fork` / `session.forked` root-session isolation. Strict preflight is **opt-in** and evaluates recognized or configured tools and shell creations; an out-of-scope tool is still governed by host permissions. Tool-after observations and SHA-256 file snapshots are captured **when the host supplies supported evidence**. Supported whole-file writes also use before/after observations for advisory content-loss detection; missing before hooks cannot reconstruct old file content. After a remediation, only supported, observable follow-up evidence can establish `remediation-verified`.
 
 For delegated `subagent` work, Guardian preserves capability-aware remediation isolation: synchronous write-capable subagents retain bounded remediation before parent release, read-only subagents avoid synthetic remediation loops, background subagents (`background === true`) are isolated from the foreground handoff barrier so sibling background subagents are never starved, and per-rule fingerprints distinguish substantive errors. Teardown remains idempotent across `AbortController` signals and LIFO hook rollback; background polling/cleanup intervals call `.unref?.()`, while active one-shot coalesce and retry timers keep the event loop alive until completion or abort.
 
@@ -570,20 +599,17 @@ Run the checks locally:
 
 ```bash
 npm ci
-npm run typecheck
-npm run typecheck:strict
-npm run lint
-npm test
+npm run verify          # mesh vendor, strict + GUI typecheck, lint, tests, docs
 node sandbox/smoke-test.mjs
 node sandbox/comprehensive-test.mjs
+node sandbox/full-discipline-accuracy-suite.mjs
 node sandbox/v2-live-acceptance.mjs
-node scripts/check-docs.mjs
 npm audit --omit=dev
 node scripts/check-dev-audit.mjs
 npm pack --dry-run
 ```
 
-The automated suite covers V2 host hooks, `./tui`, `./rpc`, preflight, rule regressions, and lifecycle checks. Live host acceptance results on OpenCode V2 (`v2.4.1`) and Bun (`1.4.4`) are detailed in the [Verification Report](docs/verification-report.md).
+The automated suite covers V2 host hooks, `./tui`, `./rpc`, the Desktop GUI, preflight, rule regressions, and lifecycle checks. Live host acceptance results on OpenCode `v2.7.0` and Bun `1.5.0` are detailed in the [Verification Report](docs/verification-report.md).
 
 Technical documentation: [Verification Report](docs/verification-report.md) · [Security Benchmark](docs/security-benchmark.md) · [Adapter Architecture](docs/task-contract-v2.md) · [Security Coverage](docs/owasp-agentic-top10-2026.md).
 

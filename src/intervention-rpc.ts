@@ -1,4 +1,5 @@
 import type { Rpc } from "@opencode/plugin/rpc";
+import type { PluginUpdateStatus } from "./plugin-update.js";
 import type { GuardianToastPayload } from "./toast.js";
 
 export const GUARDIAN_INTERVENTION_RPC_ID = "opencode-guardian.intervention";
@@ -6,6 +7,9 @@ export const GUARDIAN_INTERVENTION_RPC_METHOD = "latest";
 export const GUARDIAN_INTERVENTION_CLEAR_RPC_METHOD = "clear";
 export const GUARDIAN_STATUS_RPC_METHOD = "status";
 export const GUARDIAN_RESET_RPC_METHOD = "reset";
+export const GUARDIAN_SNAPSHOT_RPC_METHOD = "snapshot";
+export const GUARDIAN_UPDATE_RPC_METHOD = "update";
+export const GUARDIAN_CONFIGURE_RPC_METHOD = "configure";
 
 const defineRpc = <T extends Rpc.Definition>(definition: T): T => definition;
 
@@ -89,12 +93,147 @@ export const GUARDIAN_INTERVENTION_RPC_DEFINITION = defineRpc({
         additionalProperties: false,
       },
     },
+    [GUARDIAN_SNAPSHOT_RPC_METHOD]: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string", minLength: 1, maxLength: 256 },
+          directory: { type: "string", minLength: 1, maxLength: 4096 },
+          refresh: { type: "boolean" },
+        },
+        required: ["sessionID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          snapshot: { type: "object" },
+        },
+        required: ["ok"],
+        additionalProperties: false,
+      },
+    },
+    [GUARDIAN_UPDATE_RPC_METHOD]: {
+      input: {
+        type: "object",
+        properties: {
+          confirm: { type: "boolean" },
+          directory: { type: "string", minLength: 1, maxLength: 4096 },
+        },
+        required: ["confirm"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          status: { type: "string", enum: ["updated", "up_to_date", "pinned", "unsupported", "in_progress", "failed"] },
+          current: { type: "string" },
+          latest: { type: "string" },
+          restartRequired: { type: "boolean" },
+          command: { type: "string" },
+          message: { type: "string" },
+        },
+        required: ["ok", "status", "message"],
+        additionalProperties: false,
+      },
+    },
+    [GUARDIAN_CONFIGURE_RPC_METHOD]: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string", minLength: 1, maxLength: 256 },
+          directory: { type: "string", minLength: 1, maxLength: 4096 },
+          rules: {
+            type: "object",
+            additionalProperties: { type: "string", enum: ["error", "warn", "off"] },
+          },
+          secretsEnabled: { type: "boolean" },
+          preflightMode: { type: "string", enum: ["disabled", "critical", "strict"] },
+          remediationBudget: { type: "integer", minimum: 0, maximum: 5 },
+          telemetryLevel: { type: "string", enum: ["violations", "all", "off"] },
+          resetDefaults: { type: "boolean" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          restartRequired: { type: "boolean" },
+          message: { type: "string" },
+          overridden: { type: "array", items: { type: "string" } },
+          snapshot: { type: "object" },
+        },
+        required: ["ok", "restartRequired", "message"],
+        additionalProperties: false,
+      },
+    },
   },
   events: {},
 } as const satisfies Rpc.Definition);
 
 export interface GuardianInterventionSnapshot extends GuardianToastPayload {
   active: boolean;
+}
+
+export interface GuardianGuiSnapshot {
+  version: string;
+  now: number;
+  sessionID: string;
+  configValid: boolean;
+  enabled: boolean;
+  protectionMode: "disabled" | "standard" | "critical" | "strict";
+  preflightMode: "disabled" | "critical" | "strict";
+  preflightState: "active" | "inactive" | "unknown";
+  secretsEnabled: boolean;
+  telemetryLevel: "violations" | "all" | "off";
+  remediationBudget: number;
+  allowProjectOverrides: boolean;
+  hasCustomConfig: boolean;
+  hooksRegistered: { preflight: boolean; secrets: boolean };
+  restartRequired: boolean;
+  intervention: GuardianInterventionSnapshot;
+  stats: {
+    inspected: number;
+    blocked: number;
+    redacted: number;
+    warnings: number;
+    remediations: number;
+    verified: number;
+    failed: number;
+    unverified: number;
+    errors: number;
+    streamStops: number;
+    streamVerified: number;
+    streamIneffective: number;
+    lastKind: string | null;
+    lastAt: string | null;
+    truncated: boolean;
+  };
+  rules: Array<{
+    id: string;
+    severity: "error" | "warn" | "off";
+    defaultSeverity: "error" | "warn" | "off";
+    isOverride: boolean;
+    recentHits: number;
+  }>;
+  recentActivity: Array<{
+    at: string;
+    kind: string;
+    tool?: string;
+    rules?: string[];
+  }>;
+  mesh: {
+    protocol: "hi-mesh";
+    wireMajor: number;
+    revision: string;
+    peerCount: number;
+    peers: string[];
+    blockingLease: string | null;
+  };
+  pluginUpdate?: PluginUpdateStatus;
 }
 
 export function inactiveGuardianIntervention(): GuardianInterventionSnapshot {

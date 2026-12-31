@@ -1,16 +1,7 @@
 import type { RuleResult } from "./types.js";
-export declare const OPENCODE_HANDOFF_HEADER = "[OPENCODE_HANDOFF:v1]";
-export type HandoffKind = "clarification" | "choice" | "approval";
-export type HandoffAutoSelect = "allowed" | "forbidden";
-export interface OpenCodeHandoff {
-    version: "v1";
-    source: string;
-    action: "question_required";
-    kind: HandoffKind;
-    autoSelect: HandoffAutoSelect;
-    handoffId: string;
-}
-export declare const COORDINATION_SYMBOL: unique symbol;
+import { type OpenCodeHandoff } from "./bridge.js";
+export { COORDINATION_SYMBOL, OPENCODE_HANDOFF_HEADER } from "./bridge.js";
+export type { HandoffAutoSelect, HandoffKind, OpenCodeHandoff } from "./bridge.js";
 export interface OpenCodeCoordinationRegistry {
     guardian?: {
         version: number;

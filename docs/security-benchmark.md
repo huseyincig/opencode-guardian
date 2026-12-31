@@ -1,6 +1,6 @@
 # Security Benchmark & Synthetic Preflight Test Suite
 
-Documentation for OpenCode Guardian **v0.19.0**.
+Documentation for OpenCode Guardian **v0.20.0**.
 
 Guardian includes a curated suite of synthetic benchmark tests that evaluate preflight shell-risk detection logic without executing destructive commands or mutating files.
 
@@ -34,4 +34,20 @@ The frozen 17-case benchmark suite in [`tests/preflight.test.mjs`](../tests/pref
 
 The 17-case frozen benchmark above is a limited synthetic corpus, not universal shell protection. Extended cases in [`tests/preflight.test.mjs`](../tests/preflight.test.mjs) cover privileged MCP shell execution and structured `process_start` inputs, including literal Windows CMD/PowerShell deletion forms. Strict preflight remains opt-in and does not replace host permissions or OS sandboxing.
 
-The v0.19.0 pure OpenCode V2 engine additions and low-I/O telemetry architecture are described in [discipline coverage](discipline-coverage.md). The 26-case discipline corpus and the frozen 17-case shell benchmark measure separate synthetic case sets; neither establishes real-world detection accuracy.
+## v0.20.0 Accuracy Suite
+
+[`sandbox/full-discipline-accuracy-suite.mjs`](../sandbox/full-discipline-accuracy-suite.mjs) is separate from the 17-case benchmark:
+
+| Measure | v0.20.0 result |
+| :--- | :--- |
+| Part A scenarios | 133 |
+| Recall | 100.00% (TP 68 / FN 0) |
+| False-positive rate | 0.00% (TN 73 / FP 0) |
+| Code/Markdown byte integrity | 100.00% (25/25) |
+| Secret redaction | 100.00% (96/96) |
+| Spurious loops | 0 |
+| Lifecycle checks | 20/20 |
+
+Secret-detection precision regressions for issue #5 are in [`tests/issue5-secrets-precision.test.mjs`](../tests/issue5-secrets-precision.test.mjs).
+
+The 26-case discipline corpus, the accuracy suite and the frozen 17-case shell benchmark are all synthetic; none establishes real-world detection accuracy. Engine boundaries are described in [discipline coverage](discipline-coverage.md).
